@@ -128,6 +128,7 @@ def main():
                         for info,data in entries:
                             if info.filename=="xl/drawings/drawing1.xml":
                                 data=data.replace(b'name="Outside"',b'name="OutsideUpdated"')
+                                data=data.replace(b'x="2857500"',b'x="2952750"')
                             z.writestr(info,data)
                 elif action=="notes":
                     with ZipFile(book) as z:

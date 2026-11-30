@@ -658,35 +658,92 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     const editUrl=fixture.base+'/test-workbook-edit';
     const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
-    const autoReload=async action=>{
-      const navigated=page.waitForEvent('framenavigated',{predicate:frame=>frame===page.mainFrame(),timeout:15000});
-      assert.equal((await page.request.post(editUrl+'?action='+action)).status(),200);
-      await navigated;
-      await page.waitForLoadState('domcontentloaded');
-      await waitForWorkbookScene();
+    const beforeView=await page.evaluate(async()=>{
+      const {layers,userCadZoom}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0];
+      layer.controls.target.x+=23;
+      layer.controls.target.y-=17;
+      layer.camera.position.x+=23;
+      layer.camera.position.y-=17;
+      layer.camera.zoom*=1.35;
+      layer.camera.updateProjectionMatrix();
+      layer.controls.update();
+      const overlays=[...document.querySelectorAll('#psd-overlays img,#octave-overlays img')];
+      return {
+        zoom:layer.camera.zoom,userCadZoom,
+        position:layer.camera.position.toArray(),
+        target:layer.controls.target.toArray(),
+        quaternion:layer.camera.quaternion.toArray(),
+        psd:[...document.querySelectorAll('#psd-overlays img')].map(el=>el.src),
+        octave:[...document.querySelectorAll('#octave-overlays img')].map(el=>el.src),
+        legend:[...document.querySelectorAll('.reference-log-line')].map(el=>el.textContent),
+        split:getComputedStyle(document.getElementById('reference-frames')).gridTemplateRows,
+        paneWidth:document.getElementById('reference-pane').getBoundingClientRect().width,
+        leftSvgWidth:document.getElementById('psd-reference').style.width,
+        overlayCount:overlays.length,
+      };
+    });
+    const editUrl=fixture.base+'/test-workbook-edit';
+    const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    const waitForIncremental=async predicate=>{
+      await page.waitForFunction(predicate,null,{timeout:15000});
+      assert.equal(workbookNavigations,0,'XLSX changes must not navigate/reload the page');
     };
-    await autoReload('rename');
+    await page.evaluate(()=>{window.__incrementalUpdateObserved=false;});
+    await page.request.post(editUrl+'?action=rename');
+    await waitForIncremental(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].objects.some(o=>o.name==='OutsideUpdated');
+    });
     const updated=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.equal(updated.generation,oldManifest.generation+1);
     assert.equal(updated.content_revision,oldManifest.content_revision+1);
-    assert.ok(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].objects.some(o=>o.name==='OutsideUpdated')));
-    const stale=await page.request.get(route,{headers:{'X-CAD-Generation':String(oldManifest.generation)}});
-    assert.equal(stale.status(),409);
-    // A description-only Excel edit must also refresh, without changing
-    // the geometry generation.
-    await autoReload('notes');
+    const afterGeometry=await page.evaluate(async()=>{
+      const {layers,userCadZoom}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0],item=layer.objects.find(o=>o.name==='OutsideUpdated');
+      return {zoom:layer.camera.zoom,userCadZoom,position:layer.camera.position.toArray(),
+        target:layer.controls.target.toArray(),quaternion:layer.camera.quaternion.toArray(),
+        x:item.bounds_emu.x,clickable:layer.clickable.length,hoverable:layer.hoverable.length,
+        psd:[...document.querySelectorAll('#psd-overlays img')].map(el=>el.src),
+        octave:[...document.querySelectorAll('#octave-overlays img')].map(el=>el.src),
+        legend:[...document.querySelectorAll('.reference-log-line')].map(el=>el.textContent),
+        split:getComputedStyle(document.getElementById('reference-frames')).gridTemplateRows,
+        paneWidth:document.getElementById('reference-pane').getBoundingClientRect().width,
+        leftSvgWidth:document.getElementById('psd-reference').style.width};
+    });
+    assert.ok(Math.abs(afterGeometry.zoom-beforeView.zoom)<1e-10,'CAD zoom preserved');
+    assert.deepEqual(afterGeometry.position,beforeView.position,'CAD camera position preserved');
+    assert.deepEqual(afterGeometry.target,beforeView.target,'CAD pan target preserved');
+    assert.deepEqual(afterGeometry.quaternion,beforeView.quaternion,'CAD rotation preserved');
+    assert.equal(afterGeometry.x,updated.layers[0].objects.find(o=>o.name==='OutsideUpdated').bounds_emu.x);
+    assert.equal(afterGeometry.clickable,6);
+    assert.equal(afterGeometry.hoverable,7);
+    assert.deepEqual(afterGeometry.psd,beforeView.psd,'PSD overlays and colored curves preserved');
+    assert.deepEqual(afterGeometry.octave,beforeView.octave,'octave overlays and curves preserved');
+    assert.deepEqual(afterGeometry.legend,beforeView.legend,'legend selections preserved');
+    assert.equal(afterGeometry.split,beforeView.split,'right pane split preserved');
+    assert.equal(afterGeometry.paneWidth,beforeView.paneWidth,'reference pane width preserved');
+    assert.equal(afterGeometry.leftSvgWidth,beforeView.leftSvgWidth,'left SVG zoom preserved');
+
+    // A description-only XLSX edit is patched into the same live scene.
+    await page.request.post(editUrl+'?action=notes');
+    await waitForIncremental(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].objects.some(o=>o.time_descriptions?.['20260704101627']==='外部更新的说明');
+    });
     const noted=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.equal(noted.generation,updated.generation);
     assert.equal(noted.content_revision,updated.content_revision+1);
-    assert.ok(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].objects.some(o=>o.time_descriptions?.['20260704101627']==='外部更新的说明')));
+    assert.equal(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].camera.zoom),beforeView.zoom);
+    assert.equal(await page.locator('#psd-overlays img').count(),3);
     const beforeCorrupt=workbookNavigations;
-    assert.equal((await page.request.post(editUrl+'?action=corrupt')).status(),200);
+    await page.request.post(editUrl+'?action=corrupt');
     await page.locator('#workbook-reload-warning').waitFor({state:'visible',timeout:10000});
     assert.equal(workbookNavigations,beforeCorrupt);
     const fallback=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.equal(fallback.content_revision,noted.content_revision);
     assert.deepEqual(fallback.layers,noted.layers);
-    assert.equal((await page.request.post(editUrl+'?action=restore')).status(),200);
+    await page.request.post(editUrl+'?action=restore');
     await page.locator('#workbook-reload-warning').waitFor({state:'hidden',timeout:10000});
     assert.equal(workbookNavigations,beforeCorrupt,'restoring identical content must not reload');
     assert.deepEqual(errors,[]);

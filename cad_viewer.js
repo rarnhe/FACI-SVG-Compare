@@ -298,6 +298,7 @@ function drawShape(layer,item,rectangles=[]) {
   // Keep the real rectangle height/ellipse elevation while making the
   // textbox a true bottom layer and ellipses the topmost shape layer.
   const raisedZ=kindForElevation(item, r, rectangles,layer);
+  group.userData.isWorkbookObjectGroup=true;
   group.position.set(r.x+w/2,r.y-h/2,raisedZ+cadShapeZOffset(kind));
   group.rotation.z=r.rotation;
   group.renderOrder=priority;
@@ -403,6 +404,7 @@ function drawImage(layer,item,texture) {
   if(!texture) return;
   const r=toWorldRect(item,layer);
   const group=new THREE.Group();
+  group.userData.isWorkbookObjectGroup=true;
   group.position.set(r.x+r.width/2,r.y-r.height/2,0);
   group.rotation.z=r.rotation;
   group.renderOrder=CAD_DRAW_ORDER.image;
@@ -863,7 +865,7 @@ function applyReferenceImage(key,url,width,height) {
   image.src=url;
   image.style.display='block';
   placeholder.hidden=true;
-  referenceImages.set(key,{element:image,ratio:height/width});
+  referenceImages.set(key,{element:image,ratio:height/width,url});
 }
 
 function prefetchSvg(url) {
@@ -1274,10 +1276,105 @@ function showWorkbookWarning(message) {
     warning.hidden=!message;
   }
 }
+
+function disposeWorkbookGroup(group) {
+  group.traverse(node=>{
+    if(node.geometry && node.geometry!==outlineCylinder) node.geometry.dispose();
+    if(node.material) {
+      const materials=Array.isArray(node.material)?node.material:[node.material];
+      for(const material of materials) {
+        material.map?.dispose();
+        material.dispose();
+      }
+    }
+  });
+  group.parent?.remove(group);
+}
+
+async function applyWorkbookUpdate(data) {
+  // Keep each camera's complete view transform. A new XLSX snapshot changes
+  // drawing data, not the user's current zoom, pan or rotation.
+  const views=layers.map(layer=>({
+    position:layer.camera.position.clone(),
+    quaternion:layer.camera.quaternion.clone(),
+    up:layer.camera.up.clone(),
+    target:layer.controls.target.clone(),
+    zoom:layer.camera.zoom,
+  }));
+  closeContextMenus();
+  const layerImages=data.layers.map(src=>
+    src?.objects?.find(item=>item.type==='image')||null);
+  const textures=await Promise.all(layerImages.map(item=>
+    loadCadTexture(item?.image_url)));
+  const bounds=layerImages.map(item=>({
+    width:(item?.bounds_emu?.width||9525)*EMU_TO_PX,
+    height:(item?.bounds_emu?.height||9525)*EMU_TO_PX,
+  }));
+  const transforms=pictureLayerScales(bounds);
+
+  textTextures.length=0;
+  for(let i=0;i<layers.length;i++) {
+    const layer=layers[i],layerData=data.layers[i]||{};
+    for(const child of [...layer.scene.children]) {
+      if(child.userData.isWorkbookObjectGroup) disposeWorkbookGroup(child);
+    }
+    layer.clickable=[];
+    layer.hoverable=[];
+    layer.outlineMeshes=[];
+    layer.outlineZoom=null;
+    layer.selectedMesh=null;
+    layer.selectedInfo.textContent='';
+    layer.objects=layerData.objects||[];
+    layer.sheetName=layerData.sheet||'';
+    layer.scaleX=transforms[i]?.x||1;
+    layer.scaleY=layer.scaleX;
+    layer.images=layerImages[i]?[layerImages[i]]:[];
+    if(!layerData.available) continue;
+    const rectangles=rectangleSpecs(layer.objects,obj=>toWorldRect(obj,layer));
+    for(const item of layer.objects) {
+      if(item.type==='image') drawImage(layer,item,textures[i]);
+      if(item.type==='shape') drawShape(layer,item,rectangles);
+    }
+  }
+
+  collectPictureBounds();
+  const stage=layers[0].stage;
+  baseFitScale=fitScale(Math.max(1,stage.clientWidth),Math.max(1,stage.clientHeight));
+  // Preserve the actual camera zoom rather than resetting to the new fit.
+  userCadZoom=views[0].zoom/baseFitScale;
+  syncing=true;
+  try {
+    for(let i=0;i<layers.length;i++) {
+      const layer=layers[i],view=views[i];
+      layer.camera.position.copy(view.position);
+      layer.camera.quaternion.copy(view.quaternion);
+      layer.camera.up.copy(view.up);
+      layer.controls.target.copy(view.target);
+      layer.controls.minZoom=baseFitScale*MIN_USER_ZOOM;
+      layer.controls.maxZoom=baseFitScale*MAX_USER_ZOOM;
+      layer.camera.zoom=view.zoom;
+      layer.camera.updateProjectionMatrix();
+      layer.controls.update();
+    }
+  } finally {syncing=false;}
+  scheduleCadResize();
+
+  workbookGeneration=data.generation??workbookGeneration;
+  workbookName=data.workbook||workbookName;
+  document.title=workbookName.replace(/\\.xlsx$/i,'')||'Fab / Subfab CAD';
+  showWorkbookWarning(data.reload_warning);
+
+  // Update only changed base SVG sources. Existing user-selected overlays,
+  // legend styles, pane split, scroll position and Blob URLs remain intact.
+  for(const key of ['psd','octave']) {
+    const info=data.reference_svgs?.[key];
+    if(info?.available && referenceImages.get(key)?.url!==info.url)
+      referenceImage(key,info);
+  }
+}
+
 function watchWorkbook(initialRevision) {
-  // One outstanding request at a time; no polling before scene initialization.
-  // The status endpoint compares signatures and reloads a validated snapshot
-  // only when the file changes. Unchanged workbook contents do not increment revision.
+  let appliedRevision=initialRevision;
   let stopped=false,timer=null;
   const stop=()=>{stopped=true;clearTimeout(timer);};
   window.addEventListener('pagehide',stop,{once:true});
@@ -1289,13 +1386,19 @@ function watchWorkbook(initialRevision) {
       const status=await response.json();
       if(stopped) return;
       showWorkbookWarning(status.reload_warning);
-      if(!status.reload_warning && status.content_revision!==initialRevision) {
-        stop();
-        window.location.reload();
-        return;
+      if(!status.reload_warning && status.content_revision!==appliedRevision) {
+        const manifestResponse=await fetch('./cad-layout.json',{cache:'no-store'});
+        if(!manifestResponse.ok) throw new Error('CAD layout HTTP '+manifestResponse.status);
+        const data=await manifestResponse.json();
+        if(stopped) return;
+        if(!data.reload_warning) {
+          await applyWorkbookUpdate(data);
+          appliedRevision=data.content_revision??status.content_revision;
+        } else {
+          showWorkbookWarning(data.reload_warning);
+        }
       }
     } catch(error) {
-      // Temporary connectivity failure does not destroy the current scene.
       if(!stopped) showWorkbookWarning('暂时无法检查 XLSX 更新，将自动重试');
     } finally {
       if(!stopped) timer=setTimeout(poll,WORKBOOK_POLL_MS);
