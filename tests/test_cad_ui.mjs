@@ -69,10 +69,12 @@ test('rotated textbox containment uses rotated corners rather than axis-aligned 
   assert.equal(containsShape(outer,outside,toRect),false);
 });
 
-test('circle containment accounts for reconstructed diagonal radius',()=>{
+test('ellipse containment uses original extents and rotation',()=>{
   const body=shape('textbox',0,0,100,100,'BODY');
   assert.equal(containsShape(body,shape('ellipse',44,-44,8,8,'inside'),toRect),true);
-  assert.equal(containsShape(body,shape('ellipse',0,0,60,60,'edge'),toRect),false);
+  assert.equal(containsShape(body,shape('ellipse',0,0,60,60,'edge'),toRect),true);
+  assert.equal(containsShape(body,shape('ellipse',-1,-30,20,10,'outside'),toRect),false);
+  assert.equal(containsShape(body,shape('ellipse',-1,-30,20,10,'rotated',Math.PI/2),toRect),true);
 });
 
 test('format label uses visible text with name fallback and safe whitespace',()=>{
@@ -563,7 +565,9 @@ test('empty alternative text uses same planar outline coordinates as sensor geom
   const circle=planarOutlineVertices('ellipse',80,40);
   assert.equal(circle.length,72);
   assert.equal(circle[0][2],vertices[0][2]);
-  assert.equal(circle[0][0],Math.hypot(80,40)/2);
+  assert.equal(circle[0][0],40);
+  assert.equal(circle[18][1],20);
+  for(const [x,y] of circle) assert.ok(Math.abs((x/40)**2+(y/20)**2-1)<1e-12);
 });
 
 

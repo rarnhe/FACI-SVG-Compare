@@ -15,10 +15,10 @@ export function worldRectFromEmu(item,scale=1) {
     rotation:-(item.rotation_degrees??0)*Math.PI/180};
 }
 
-// Existing CAD convention: the reconstructed circle uses the saved
-// ellipse box center and its diagonal as diameter.
-export function reconstructedCircleRadius(width,height) {
-  return Math.hypot(width,height)/2;
+// DrawingML ellipse is inscribed in its saved local rectangle.
+// The same semiaxes drive the fill, outline and spatial relations.
+export function ellipseRadii(width,height) {
+  return {rx:width/2,ry:height/2};
 }
 
 
@@ -69,19 +69,34 @@ export function pointInsideRotatedRectangle(x, y, spec) {
     Math.abs(local.y) <= spec.rect.height / 2 + EPS;
 }
 
-export function circleRectangleRelation(ellipse, toRect, spec) {
-  const rect = toRect(ellipse);
-  const centerX = rect.x + rect.width / 2;
-  const centerY = rect.y - rect.height / 2;
-  const radius = reconstructedCircleRadius(rect.width,rect.height);
-  const local = localPoint(centerX, centerY, spec);
-  const dx = Math.abs(local.x), dy = Math.abs(local.y);
-  const halfW = spec.rect.width / 2, halfH = spec.rect.height / 2;
-  if (dx + radius <= halfW + EPS && dy + radius <= halfH + EPS) {
+// Exact ellipse/rotated rectangle relation. First test containment using
+// the ellipse support extents on the rectangle's two local axes. Otherwise
+// transform the rectangle into ellipse-normalized space (unit disk).
+// Its four segments and interior give the exact intersection, no sampling.
+export function ellipseRectangleRelation(ellipse,toRect,spec) {
+  const rect=toRect(ellipse);
+  const {rx,ry}=ellipseRadii(rect.width,rect.height);
+  if(!(rx>0 && ry>0)) throw new Error('Invalid ellipse semiaxes');
+  const center=localPoint(rect.x+rx,rect.y-ry,spec);
+  const angle=(rect.rotation||0)-spec.rect.rotation;
+  const c=Math.cos(angle),s=Math.sin(angle);
+  const hw=spec.rect.width/2,hh=spec.rect.height/2;
+  const ex=Math.hypot(rx*c,ry*s),ey=Math.hypot(rx*s,ry*c);
+  if(Math.abs(center.x)+ex<=hw*(1+EPS) && Math.abs(center.y)+ey<=hh*(1+EPS))
     return 'inside';
+  if(Math.abs(center.x)<=hw && Math.abs(center.y)<=hh) return 'partial';
+  const corners=[[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].map(([x,y])=>{
+    const dx=x-center.x,dy=y-center.y;
+    return [(c*dx+s*dy)/rx,(-s*dx+c*dy)/ry];
+  });
+  for(let i=0;i<4;i++) {
+    const [ax,ay]=corners[i],[bx,by]=corners[(i+1)%4];
+    const dx=bx-ax,dy=by-ay;
+    const length2=dx*dx+dy*dy;
+    const t=length2>0?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/length2)):0;
+    if(Math.hypot(ax+t*dx,ay+t*dy)<=1+EPS) return 'partial';
   }
-  const distX = Math.max(dx - halfW, 0), distY = Math.max(dy - halfH, 0);
-  return Math.hypot(distX, distY) > radius + EPS ? 'outside' : 'partial';
+  return 'outside';
 }
 
 export function rectangleOverlap(a, b) {
@@ -104,11 +119,11 @@ export function rectangleOverlap(a, b) {
 
 export function ellipseElevation(ellipse, toRect, rectangles) {
   const intersecting = rectangles.filter(spec =>
-    circleRectangleRelation(ellipse, toRect, spec) !== 'outside');
+    ellipseRectangleRelation(ellipse, toRect, spec) !== 'outside');
   if (intersecting.length > 1) {
-    throw new Error('Reconstructed circle intersects multiple rectangles');
+    throw new Error('Ellipse intersects multiple rectangles');
   }
   if (intersecting.length === 0) return 0;
   return intersecting[0].depth *
-    (circleRectangleRelation(ellipse, toRect, intersecting[0]) === 'inside' ? 1 : 0.5);
+    (ellipseRectangleRelation(ellipse, toRect, intersecting[0]) === 'inside' ? 1 : 0.5);
 }

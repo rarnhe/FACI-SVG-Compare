@@ -1,7 +1,7 @@
 // Linked Fab/Subfab Excel CAD viewer. Each picture starts at (0,0) in local XY.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, reconstructedCircleRadius } from './cad_geometry.mjs';
+import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, ellipseRadii } from './cad_geometry.mjs';
 import {
   INITIAL_REFERENCE_SPLIT, selectOnButton, selectionParts, shapeAncestors, shapeLabel,
   pictureLayerScales, fitSvgPane, clampMainDivider, clampReferenceSplit,
@@ -315,10 +315,12 @@ function drawShape(layer,item,rectangles=[]) {
   });
   let clickTarget;
   if(kind==='ellipse') {
-    // Per drawing requirement: the diagonals meet at the center, and
-    // upper-left -> lower-right is the diameter (not the minor axis).
-    const radius=reconstructedCircleRadius(w,h);
-    clickTarget=new THREE.Mesh(new THREE.CircleGeometry(radius,72),mat);
+    // Scale the unit disk's vertices, not its parent: the outline and
+    // picking mesh share the original local XLSX width/height and rotation.
+    const {rx,ry}=ellipseRadii(w,h);
+    const ellipseGeometry=new THREE.CircleGeometry(1,72);
+    ellipseGeometry.scale(rx,ry,1);
+    clickTarget=new THREE.Mesh(ellipseGeometry,mat);
     clickTarget.position.z=0.5;
     clickTarget.renderOrder=2;
     group.add(clickTarget);

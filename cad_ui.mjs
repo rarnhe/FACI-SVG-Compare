@@ -1,5 +1,5 @@
 /** Pure CAD UI geometry and responsive layout helpers (no DOM dependencies). */
-import { reconstructedCircleRadius } from './cad_geometry.mjs';
+import { ellipseRadii, ellipseRectangleRelation } from './cad_geometry.mjs';
 const EPS = 1e-7;
 
 export const INITIAL_REFERENCE_SPLIT = 0.5;
@@ -62,13 +62,11 @@ function pointInsideRect(point, rect) {
   return Math.abs(lx) <= rect.width/2+EPS && Math.abs(ly) <= rect.height/2+EPS;
 }
 
-function circleInsideRect(circle, rect) {
-  const c=center(circle), p=center(rect), x=c.x-p.x, y=c.y-p.y;
-  const co=Math.cos(rect.rotation || 0), si=Math.sin(rect.rotation || 0);
-  const lx=x*co+y*si, ly=-x*si+y*co;
-  const radius=reconstructedCircleRadius(circle.width,circle.height);
-  return Math.abs(lx)+radius <= rect.width/2+EPS &&
-         Math.abs(ly)+radius <= rect.height/2+EPS;
+function ellipseInsideRect(ellipse,rect) {
+  const p=center(rect);
+  return ellipseRectangleRelation(ellipse,obj=>obj,{
+    rect,centerX:p.x,centerY:p.y,
+  })==='inside';
 }
 
 export function containsShape(outer, inner, toRect) {
@@ -79,7 +77,7 @@ export function containsShape(outer, inner, toRect) {
   // Avoid self/duplicate boxes becoming parents or creating containment cycles.
   if (a.width*a.height <= b.width*b.height+EPS) return false;
   return inner.shape_kind === 'ellipse'
-    ? circleInsideRect(b,a)
+    ? ellipseInsideRect(b,a)
     : rectangleCorners(b).every(point => pointInsideRect(point,a));
 }
 
@@ -653,10 +651,10 @@ export function rectangleHasAltText(altText) {
 }
 export function planarOutlineVertices(kind,width,height,z=0.7) {
   if(kind==='ellipse') {
-    const radius=reconstructedCircleRadius(width,height);
+    const {rx,ry}=ellipseRadii(width,height);
     return Array.from({length:72},(_,i)=>{
       const t=2*Math.PI*i/72;
-      return [radius*Math.cos(t),radius*Math.sin(t),z];
+      return [rx*Math.cos(t),ry*Math.sin(t),z];
     });
   }
   const hw=width/2,hh=height/2;

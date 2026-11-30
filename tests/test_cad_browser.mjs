@@ -372,14 +372,18 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         };
         const shapes=layer.hoverable.map(mesh=>{
           const item=mesh.userData.cadObject;
-          const {width,height,depth,radius}=mesh.geometry.parameters;
+          const {width,height,depth}=mesh.geometry.parameters;
+          mesh.geometry.computeBoundingBox();
+          const localSize=mesh.geometry.boundingBox.getSize(new THREE.Vector3()).toArray();
+          const ellipseAxes=item.shape_kind==='ellipse'?
+            [[localSize[0]/2,0,0],[0,localSize[1]/2,0]].map(p=>mesh.localToWorld(new THREE.Vector3(...p)).toArray()):null;
           const center=mesh.getWorldPosition(new THREE.Vector3());
           const text=mesh.parent.children.find(m=>m.userData.isTextboxText);
           const corners=width&&height?[
             [-width/2,height/2],[width/2,height/2],
             [width/2,-height/2],[-width/2,-height/2],
           ].map(([x,y])=>mesh.localToWorld(new THREE.Vector3(x,y,0))):[];
-          return {name:item.name,source:item.geometry_source,verticalSource:item.vertical_geometry?.source,calibration:item.vertical_geometry?.calibration_factor,width,height,depth,radius,center:center.toArray(),
+          return {name:item.name,source:item.geometry_source,verticalSource:item.vertical_geometry?.source,calibration:item.vertical_geometry?.calibration_factor,width,height,depth,localSize,ellipseAxes,center:center.toArray(),
             fill:'#'+mesh.material.color.getHexString(),opacity:mesh.material.opacity,
             corners:corners.map(p=>p.toArray()),
             screen:corners.map(p=>project(p,viewport.x,viewport.y)),
@@ -419,7 +423,15 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         assert.equal(actual.fill,'#e8d7ac',actual.name);
         near(actual.opacity,actual.name==='Cube'?0.93:actual.name==='Label'?1:0.68,actual.name+' original opacity');
         if(item.shape_kind==='ellipse'){
-          near(actual.radius,Math.hypot(width,height)*s/2,actual.name+' circle radius');
+          // Test actual vertex bounds, not CircleGeometry's constructor
+          // parameters (unit disk). Verify rotated major/minor endpoints too.
+          near(actual.localSize[0],width*s,actual.name+' ellipse width');
+          near(actual.localSize[1],height*s,actual.name+' ellipse height');
+          const angle=-item.rotation_degrees*Math.PI/180;
+          near(actual.ellipseAxes[0][0],cx+width*s/2*Math.cos(angle),actual.name+' major X');
+          near(actual.ellipseAxes[0][1],cy+width*s/2*Math.sin(angle),actual.name+' major Y');
+          near(actual.ellipseAxes[1][0],cx-height*s/2*Math.sin(angle),actual.name+' minor X');
+          near(actual.ellipseAxes[1][1],cy+height*s/2*Math.cos(angle),actual.name+' minor Y');
           const z={Inside:35,Partial:17.5,Outside:0}[actual.name]*s+1.5;
           near(actual.center[2],z,actual.name+' elevation');
           continue;
