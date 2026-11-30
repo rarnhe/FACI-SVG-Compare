@@ -305,9 +305,12 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn('"csvFiles":',store)
         self.assertNotIn('"workbook": workbook',store)
         self.assertNotIn('"updated_at":',store)
-        self.assertIn("_selection_key(raw_key, allow_legacy=stored)",store)
+        self.assertIn("_selection_key(overlay.get(\"key\"))",store)
         self.assertIn("svg_selection_key(catalog, date, axis)",server)
+        self.assertIn("svg_legend_name(catalog, date, axis)",server)
         self.assertIn("self._catalog_index()",server)
+        self.assertNotIn("allow_legacy",store)
+        self.assertNotIn('"label":',store)
         self.assertNotIn("sceneAssetPath(",viewer)
         self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
 

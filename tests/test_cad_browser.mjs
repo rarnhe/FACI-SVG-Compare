@@ -668,6 +668,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       'BODYv2_20260705101627_+Y_PSD.svg'));
     assert.ok(savedStore.scenes[0].overlays[0].files.octave.endsWith(
       'BODYv2_20260705101627_+Y_1-3-Octave.svg'));
+    assert.equal(savedStore.scenes[0].overlays[0].label,
+      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
+      'the display label is reconstructed from the current CAD catalog');
     const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
     assert.equal(sidecarDisk.exists,true);
     assert.equal(sidecarDisk.name,'geometry.json');
@@ -679,7 +682,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(savedScene.overlays[0].style,
       {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
     for(const overlay of savedScene.overlays) {
-      assert.ok(!('files' in overlay));
+      assert.deepEqual(Object.keys(overlay),['key','style']);
       const identity=JSON.parse(overlay.key);
       assert.ok(!('sheet' in identity));
       assert.ok(!('target_kind' in identity));
@@ -687,12 +690,11 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\.svg/i.test(overlay.key));
       assert.ok(!('updated_at' in savedScene));
     }
-    const outsideSaved=savedScene.overlays.find(item=>item.label.includes('_Sheet1_+Y_'));
-    assert.ok(outsideSaved);
-    assert.equal(outsideSaved.label,'BODYv2_Sheet1_+Y_2026/07/05_10:16:27');
+    const outsideSaved=savedScene.overlays[0];
     assert.deepEqual(JSON.parse(outsideSaved.key),{
-      folder:'BODYv2',timestamp:'20260705101627',axis:'Y',
+      folder:'BODYv2',match:'BODYv2',timestamp:'20260705101627',axis:'Y',
     });
+    assert.ok(!('label' in outsideSaved));
     assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
     assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
     assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
@@ -733,6 +735,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     near(restoredCamera.zoom,expectedCamera.zoom,'restored relative CAD zoom');
     assert.equal(await page.locator('.reference-log-line').first().evaluate(el=>getComputedStyle(el).color),
       'rgb(152, 78, 163)');
+    assert.equal(await page.locator('.reference-log-line').first().textContent(),
+      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
+      'restoration rebuilds the legend label from the catalog rather than JSON');
     const restoredSceneMarkup=await markup();
     assert.ok(restoredSceneMarkup.includes('#984EA3'));
     assert.match(restoredSceneMarkup,/stroke-width:\s*3/);

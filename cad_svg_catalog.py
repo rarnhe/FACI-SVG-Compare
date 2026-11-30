@@ -114,15 +114,35 @@ def name_matches(candidate: str, identifier: str) -> bool:
 
 
 def svg_selection_key(catalog: dict, date: str, axis: str) -> str:
-    """Stable test-data identity, independent of CAD layer and ellipse name."""
-    value = {"folder": str(catalog.get("folder") or "").strip()}
-    if catalog.get("target_kind") == "rectangle":
-        match = str(catalog.get("search_identifier") or "").strip()
-        if match:
-            value["match"] = match
-    value["timestamp"] = str(date)
-    value["axis"] = str(axis).upper()
+    """Stable test-data identity; match is always present, including textbox searches."""
+    folder = str(catalog.get("folder") or "").strip()
+    match = str(catalog.get("search_identifier") or
+                catalog.get("identifier") or folder).strip()
+    value = {
+        "folder": folder,
+        "match": match,
+        "timestamp": str(date),
+        "axis": str(axis).upper(),
+    }
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def svg_legend_name(catalog: dict, date: str, axis: str) -> str:
+    """Rebuild the visible legend from the live CAD catalog, never the sidecar."""
+    parts = [
+        str(catalog.get("folder") or "").strip(),
+        str(catalog.get("sheet") or "").strip(),
+    ]
+    if catalog.get("target_kind") == "rectangle":
+        identifier = str(catalog.get("identifier") or "").strip()
+        if identifier:
+            parts.append(identifier)
+    date = str(date)
+    timestamp = (f"{date[:4]}/{date[4:6]}/{date[6:8]}_"
+                 f"{date[8:10]}:{date[10:12]}:{date[12:14]}"
+                 if re.fullmatch(r"\\d{14}", date) else date)
+    parts.extend(("+" + str(axis).upper(), timestamp))
+    return "_".join(parts)
 
 
 def build_ellipse_svg_catalog(asset_dir: Path, sheets: list[dict],

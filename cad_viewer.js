@@ -1368,7 +1368,6 @@ function captureSceneOverlays() {
     if(entry.saving) throw new Error('请等待 SVG 样式调整完成后再保存场景');
     return {
       key,
-      label:entry.legend?.textContent||key,
       style:{...entry.style},
     };
   });
@@ -1378,6 +1377,8 @@ async function prepareSceneOverlays(scene) {
   const prepared=[];
   try {
     for(const saved of scene.overlays||[]) {
+      if(!saved.label||!saved.files?.psd||!saved.files?.octave)
+        throw new Error('无法根据当前 XLSX 和 assets 重新检索场景对应的图例及 SVG 文件');
       const pair={
         psd:sceneAssetUrl(saved.files.psd),
         octave:sceneAssetUrl(saved.files.octave),

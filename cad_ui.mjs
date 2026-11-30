@@ -147,15 +147,14 @@ export function svgLegendName(catalog,axis,date) {
   return parts.join('_');
 }
 
-/** Stable test-data identity; excludes layer, shape kind/name and SVG paths. */
+/** Stable test-data identity; match is present for both rectangle and textbox searches. */
 export function svgSelectionKey(catalog,date,axis) {
-  const key={folder:String(catalog.folder||'').trim()};
-  if(catalog.target_kind==='rectangle') {
-    const match=String(catalog.search_identifier||catalog.identifier||'').trim();
-    if(match) key.match=match;
-  }
-  key.timestamp=String(date||'');
-  key.axis=String(axis||'').toUpperCase();
+  const key={
+    folder:String(catalog.folder||'').trim(),
+    match:String(catalog.search_identifier||catalog.identifier||catalog.folder||'').trim(),
+    timestamp:String(date||''),
+    axis:String(axis||'').toUpperCase(),
+  };
   return JSON.stringify(key);
 }
 

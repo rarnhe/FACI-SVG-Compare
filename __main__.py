@@ -35,7 +35,7 @@ if __package__:
     )
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
-    from .cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key
+    from .cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key, svg_legend_name
     from .scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 else:
     from xlsx_spatial import (
@@ -44,7 +44,7 @@ else:
     )
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
-    from cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key
+    from cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key, svg_legend_name
     from scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 
 HOST = "127.0.0.1"
@@ -189,6 +189,7 @@ class SceneStoreHandler(RequestHandler):
                         if not psd or not octave:
                             continue
                         resolved.setdefault(key, {
+                            "label": svg_legend_name(catalog, date, axis),
                             "files": {"psd": psd, "octave": octave},
                             "downloadFiles": (
                                 catalog.get("csv_files", {}).get(date, {}).get(axis, [])
@@ -206,6 +207,7 @@ class SceneStoreHandler(RequestHandler):
                 match = index.get(overlay["key"])
                 overlays.append({
                     **overlay,
+                    "label": match["label"] if match else None,
                     "files": match["files"] if match else None,
                     "downloadFiles": match["downloadFiles"] if match else [],
                 })
