@@ -653,6 +653,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
     const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
     assert.equal(savedStore.filename,'geometry.json');
+    assert.equal(savedStore.scenes[0].overlays[0].downloadFiles.length,2,
+      'CSV download companions are derived from the current XLSX and asset folder');
     const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
     assert.equal(sidecarDisk.exists,true);
     assert.equal(sidecarDisk.name,'geometry.json');

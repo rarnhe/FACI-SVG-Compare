@@ -1399,7 +1399,10 @@ async function prepareSceneOverlays(scene) {
       };
       const style=mergeSvgStyle(saved.style);
       const previews=await makeColoredPair(pair,style);
-      prepared.push({saved,pair,style,previews});
+      const csvFiles=(saved.downloadFiles||[]).map(file=>({
+        name:file.name,url:file.url,
+      }));
+      prepared.push({saved,pair,style,previews,csvFiles});
     }
     return prepared;
   } catch(error) {
@@ -1417,10 +1420,10 @@ async function restoreSceneOverlays(scene) {
     for(const key of [...overlaySelections.keys()]) removeReferenceOverlay(key);
     colorCursor=0;
     for(const item of prepared) {
-      const {saved,pair,style,previews}=item;
+      const {saved,pair,style,previews,csvFiles}=item;
       const entry={
         sourcePair:pair,color:style.color??'#FFFFFF',style,saving:false,
-        csvFiles:[],downloading:false,
+        csvFiles,downloading:false,
       };
       for(const key of ['psd','octave']) {
         const preview=previews[key],element=document.createElement('img');

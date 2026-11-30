@@ -155,6 +155,52 @@ class SceneStoreHandler(RequestHandler):
             raise SceneStoreError("工作簿必须位于 assets 根目录")
         return resolved.with_suffix(".json")
 
+    def _response(self, path, store):
+        """Rebuild download companions from the current XLSX; never persist them."""
+        wanted = {
+            overlay["key"]
+            for scene in store["scenes"]
+            for overlay in scene["overlays"]
+        }
+        downloads = {}
+        if wanted:
+            sheets = self.state.get("sheets") or []
+            for layer_index, sheet in enumerate(sheets):
+                for object_index, obj in enumerate(sheet.get("objects", [])):
+                    if obj.get("type") != "shape" or obj.get("shape_kind") != "ellipse":
+                        continue
+                    try:
+                        catalog = build_ellipse_svg_catalog(
+                            self.asset_dir, sheets, layer_index, object_index,
+                        )
+                    except (ValueError, OSError, KeyError, IndexError):
+                        continue
+                    for date, axes in catalog.get("pairs", {}).items():
+                        for axis in axes:
+                            key = json.dumps([
+                                catalog.get("folder"), catalog.get("sheet"),
+                                catalog.get("target_kind"), catalog.get("identifier"),
+                                date, axis,
+                            ], ensure_ascii=False, separators=(",", ":"))
+                            if key in wanted:
+                                downloads[key] = (
+                                    catalog.get("csv_files", {}).get(date, {}).get(axis, [])
+                                )
+        scenes = []
+        for scene in store["scenes"]:
+            scenes.append({
+                **scene,
+                "overlays": [
+                    {**overlay, "downloadFiles": downloads.get(overlay["key"], [])}
+                    for overlay in scene["overlays"]
+                ],
+            })
+        return {
+            "filename": path.name,
+            "revision": store["revision"],
+            "scenes": scenes,
+        }
+
     def set_default_headers(self):
         self.set_header("Cache-Control", "no-store")
         self.set_header("X-Content-Type-Options", "nosniff")
@@ -172,7 +218,7 @@ class SceneStoreHandler(RequestHandler):
             self.write({"error": str(error)})
             return
         self.set_header("Content-Type", "application/json; charset=utf-8")
-        self.write({"filename": path.name, **store})
+        self.write(self._response(path, store))
 
     def post(self):
         if len(self.request.body) > 2 * 1024 * 1024:
