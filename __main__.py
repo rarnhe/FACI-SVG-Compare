@@ -253,7 +253,7 @@ class SceneStoreHandler(RequestHandler):
             self.write({"error": str(error)})
             return
         self.set_header("Content-Type", "application/json; charset=utf-8")
-        self.write({"filename": path.name, **store})
+        self.write(self._response(path, store))
 
 class CadManifestHandler(RequestHandler):
     """Serve a read-only JSON manifest for two linked XLSX sheets."""
