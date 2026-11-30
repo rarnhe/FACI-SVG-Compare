@@ -93,8 +93,13 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
             normalized_scenes.append(normalized)
         return raw, {"scenes": normalized_scenes}
     except (UnicodeError, TypeError, ValueError):
-        # Old files with labels, SVG paths, timestamps or version metadata are
-        # intentionally not migrated. Replace them with def _selection_key(value: object) -> str:
+        # Legacy sidecars are not migrated. Replace them with a clean current store.
+        replacement = _empty_bytes()
+        _atomic_write(path, replacement)
+        return replacement, {"scenes": []}
+
+
+def _selection_key(value: object) -> str:
     if not isinstance(value, str) or not value or len(value) > MAX_KEY_LENGTH:
         raise SceneStoreError("SVG 选择标识无效")
     try:
@@ -110,7 +115,7 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
     folder = parsed.get("folder")
     if (not isinstance(folder, str) or not folder.strip()
             or folder.strip() in {".", ".."} or len(folder.strip()) > 255
-            or any(char in folder for char in ("/", "\\", ":", "\\0"))
+            or any(char in folder for char in ("/", "\\", ":", "\0"))
             or any(ord(char) < 32 for char in folder)):
         raise SceneStoreError("SVG 目录标识无效")
     match = parsed.get("match")
@@ -120,7 +125,7 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
         raise SceneStoreError("SVG 测点匹配标识无效")
 
     timestamp = parsed.get("timestamp")
-    if not isinstance(timestamp, str) or not re.fullmatch(r"\\d{14}", timestamp):
+    if not isinstance(timestamp, str) or not re.fullmatch(r"\d{14}", timestamp):
         raise SceneStoreError("SVG 时间标识必须为 14 位数字")
     try:
         datetime.strptime(timestamp, "%Y%m%d%H%M%S")

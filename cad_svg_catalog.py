@@ -140,7 +140,7 @@ def svg_legend_name(catalog: dict, date: str, axis: str) -> str:
     date = str(date)
     timestamp = (f"{date[:4]}/{date[4:6]}/{date[6:8]}_"
                  f"{date[8:10]}:{date[10:12]}:{date[12:14]}"
-                 if re.fullmatch(r"\\d{14}", date) else date)
+                 if re.fullmatch(r"\d{14}", date) else date)
     parts.extend(("+" + str(axis).upper(), timestamp))
     return "_".join(parts)
 
