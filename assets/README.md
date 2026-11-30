@@ -7,3 +7,9 @@ The right pane uses exactly these optional SVG filenames:
 - 1-3-Octave_base.svg
 
 Original XLSX is never served by HTTP. No GLB or Service Worker is required.
+
+
+Scene persistence:
+- scenes.json is the only JSON file in this directory.
+- The application stores named viewer scenes here; do not rename it while the app is running.
+- Original SVG and workbook files remain read-only.

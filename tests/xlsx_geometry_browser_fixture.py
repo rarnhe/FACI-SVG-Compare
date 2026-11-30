@@ -115,6 +115,8 @@ def main():
                      "R_Cube10_20260704101627_+X_wrong.csv","R_Cube_20260704101627_+Y_wrong.csv"):
             (folder/name).write_text("frequency,value\n1,2\n",encoding="utf-8")
         app.STATIC_DIR=base
+        scene_path=assets/"scenes.json"
+        scene_path.write_text('{"version":1,"scenes":[]}\n',encoding="utf-8")
         state=app.build_workbook_snapshot(book,sheets,assets,spatial.workbook_signature(book))
         state["generation"]=0
         from tornado.web import RequestHandler
@@ -151,6 +153,7 @@ def main():
         application=Application([
             (r"/test-workbook-disk",TestWorkbookDisk),
             (r"/test-workbook-edit",TestWorkbookEdit),
+            (r"/viewer/scenes\.json",app.SceneStoreHandler,{"path":scene_path,"asset_dir":assets}),
             (r"/viewer/cad-svg-catalog/([0-9]+)/([0-9]+)",app.EllipseSvgCatalogHandler,{"state":state}),
             (r"/viewer/assets/(.*)",app.NoCacheIndexHandler,{"path":str(assets)}),
             (r"/viewer/cad-layout\.json",app.CadManifestHandler,{"state":state}),

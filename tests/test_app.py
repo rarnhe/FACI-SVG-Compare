@@ -273,6 +273,28 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("font-size:14px",html)
         self.assertIn("border:1px solid #bfc8cf;background:#fff",html)
 
+    def test_named_scene_controls_and_normalized_camera_persistence_are_wired(self):
+        html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
+        viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
+        server=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
+        store=(STATIC_DIR/"scene_store.py").read_text(encoding="utf-8")
+        for item in ('id="scene-list-trigger"', 'id="scene-save-trigger"',
+                     'id="scene-tree-window"', 'role="tree"',
+                     'id="scene-save-backdrop"', 'placeholder="设置待保存场景名"',
+                     '#cad-toolbar', '.scene-trigger', '#scene-tree-window'):
+            self.assertIn(item,html)
+        for item in ("captureSceneView()", "restoreSceneView(view)",
+                     "captureSceneOverlays()", "restoreSceneOverlays(scene)",
+                     "picture-bounds-normalized-v1", "sceneAssetPath(entry.sourcePair.psd)",
+                     "sceneOperationLabel.textContent=name", "method:'POST'"):
+            self.assertIn(item,viewer)
+        self.assertIn("class SceneStoreHandler",server)
+        self.assertIn("os.replace(temporary, path)",store)
+        scene_files=list((STATIC_DIR/"assets").glob("*.json"))
+        self.assertEqual([p.name for p in scene_files],["scenes.json"])
+        self.assertEqual(json.loads(scene_files[0].read_text(encoding="utf-8")),
+                         {"version":1,"scenes":[]})
+
     def test_svg_transparent_overlay_legend_dedup_and_pair_close(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
@@ -317,7 +339,9 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("svg_styling.py",server)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("persistSvgStyle",viewer)
-        self.assertNotIn("method:'POST'",viewer)
+        self.assertIn("method:'POST'",viewer)
+        self.assertIn("fetch('./scenes.json'",viewer)
+        self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("write_ellipse_dates",server)
         self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
@@ -469,7 +493,10 @@ class TestHttpIntegration(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
-        env = dict(os.environ, PORT=str(cls.port), NO_BROWSER="1")
+        cls.scene_temp=TemporaryDirectory()
+        cls.scene_path=Path(cls.scene_temp.name)/"scenes.json"
+        env = dict(os.environ, PORT=str(cls.port), NO_BROWSER="1",
+                   CAD_SCENES_PATH=str(cls.scene_path))
         cls.process = subprocess.Popen(
             [sys.executable, "-u", "-m", ROOT.name],
             cwd=ROOT.parent, env=env,
@@ -502,6 +529,8 @@ class TestHttpIntegration(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.process.kill()
                 cls.process.communicate(timeout=5)
+        if getattr(cls,"scene_temp",None) is not None:
+            cls.scene_temp.cleanup()
 
     def test_identity_route(self):
         with urlopen(self.base + app.IDENTITY_PATH, timeout=5) as response:
@@ -539,6 +568,48 @@ class TestHttpIntegration(unittest.TestCase):
         with urlopen(self.base + app.IDENTITY_PATH, timeout=5) as response:
             self.assertEqual(response.read().decode("utf-8"), app.APP_ID)
 
+
+    def test_scene_store_http_read_save_duplicate_and_revision_conflict(self):
+        with urlopen(self.base+"/viewer/scenes.json",timeout=5) as response:
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.headers.get("Cache-Control"),"no-store")
+            store=json.load(response)
+        self.assertEqual(store["filename"],"scenes.json")
+        self.assertEqual(store["scenes"],[])
+        scene={
+            "name":"Integration scene","workbook":"sample.xlsx",
+            "view":{"space":"picture-bounds-normalized-v1","target":[0.1,-0.2,0],
+                    "offset":[0,0,2.5],"quaternion":[0,0,0,1],
+                    "up":[0,1,0],"zoom":1.25},
+            "overlays":[],
+        }
+        def post(revision,payload):
+            request=Request(self.base+"/viewer/scenes.json",
+                data=json.dumps({"revision":revision,"scene":payload}).encode("utf-8"),
+                headers={"Content-Type":"application/json"},method="POST")
+            try:
+                with urlopen(request,timeout=5) as response:
+                    return response.status,json.load(response)
+            except HTTPError as error:
+                return error.code,json.load(error)
+        status,saved=post(store["revision"],scene)
+        self.assertEqual(status,200)
+        self.assertEqual(saved["scenes"][0]["name"],"Integration scene")
+        self.assertEqual(saved["scenes"][0]["view"]["zoom"],1.25)
+        self.assertEqual(self.scene_path.exists(),True)
+        duplicate_status,duplicate=post(saved["revision"],scene)
+        self.assertEqual(duplicate_status,409)
+        self.assertIn("同名场景",duplicate["error"])
+        stale_status,stale=post(store["revision"],{**scene,"name":"Stale"})
+        self.assertEqual(stale_status,409)
+        self.assertIn("重新载入",stale["error"])
+        invalid_status,invalid=post(saved["revision"],{**scene,"name":"Invalid",
+            "view":{**scene["view"],"zoom":float("nan")}})
+        self.assertEqual(invalid_status,400)
+        self.assertIn("缩放比例",invalid["error"])
+        with urlopen(self.base+"/viewer/scenes.json",timeout=5) as response:
+            final=json.load(response)
+        self.assertEqual([item["name"] for item in final["scenes"]],["Integration scene"])
 
     def test_viewer_is_served(self):
         with urlopen(self.base + "/viewer/index.html", timeout=5) as response:
