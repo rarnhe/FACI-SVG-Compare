@@ -282,19 +282,28 @@ class TestStaticFrontend(unittest.TestCase):
         for item in ('id="scene-list-trigger"', 'id="scene-save-trigger"',
                      'id="scene-tree-window"', 'role="tree"',
                      'id="scene-save-backdrop"', 'placeholder="设置待保存场景名"',
-                     '#cad-toolbar', '.scene-trigger', '#scene-tree-window'):
+                     '#cad-toolbar', '.scene-trigger', '#scene-tree-window',
+                     '>★</button>', '>☆</button>', '鼠标操作提示',
+                     'width:max-content', 'flex:0 1 auto'):
             self.assertIn(item,html)
+        self.assertNotIn('<span>场景</span>',html)
+        self.assertNotIn('保存当前场景',html)
+        self.assertNotIn('id="scene-save-title"',html)
         for item in ("captureSceneView()", "restoreSceneView(view)",
                      "captureSceneOverlays()", "restoreSceneOverlays(scene)",
                      "picture-bounds-normalized-v1", "sceneAssetPath(entry.sourcePair.psd)",
-                     "sceneOperationLabel.textContent=name", "method:'POST'"):
+                     "sceneOperationLabel.textContent=name", "method:'POST'",
+                     "markSceneSelectionChanged()"):
             self.assertIn(item,viewer)
         self.assertIn("class SceneStoreHandler",server)
+        self.assertIn('workbook.with_suffix(".json")',server)
+        self.assertNotIn("SCENES_PATH",server)
         self.assertIn("os.replace(temporary, path)",store)
-        scene_files=list((STATIC_DIR/"assets").glob("*.json"))
-        self.assertEqual([p.name for p in scene_files],["scenes.json"])
-        self.assertEqual(json.loads(scene_files[0].read_text(encoding="utf-8")),
-                         {"version":1,"scenes":[]})
+        self.assertNotIn("VERSION =",store)
+        self.assertNotIn('"csvFiles":',store)
+        self.assertNotIn('"workbook": workbook',store)
+        self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
+
 
     def test_svg_transparent_overlay_legend_dedup_and_pair_close(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
@@ -494,10 +503,7 @@ class TestHttpIntegration(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
-        cls.scene_temp=TemporaryDirectory()
-        cls.scene_path=Path(cls.scene_temp.name)/"scenes.json"
-        env = dict(os.environ, PORT=str(cls.port), NO_BROWSER="1",
-                   CAD_SCENES_PATH=str(cls.scene_path))
+        env = dict(os.environ, PORT=str(cls.port), NO_BROWSER="1")
         cls.process = subprocess.Popen(
             [sys.executable, "-u", "-m", ROOT.name],
             cwd=ROOT.parent, env=env,
@@ -530,8 +536,6 @@ class TestHttpIntegration(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.process.kill()
                 cls.process.communicate(timeout=5)
-        if getattr(cls,"scene_temp",None) is not None:
-            cls.scene_temp.cleanup()
 
     def test_identity_route(self):
         with urlopen(self.base + app.IDENTITY_PATH, timeout=5) as response:
@@ -570,47 +574,13 @@ class TestHttpIntegration(unittest.TestCase):
             self.assertEqual(response.read().decode("utf-8"), app.APP_ID)
 
 
-    def test_scene_store_http_read_save_duplicate_and_revision_conflict(self):
-        with urlopen(self.base+"/viewer/scenes.json",timeout=5) as response:
-            self.assertEqual(response.status,200)
-            self.assertEqual(response.headers.get("Cache-Control"),"no-store")
-            store=json.load(response)
-        self.assertEqual(store["filename"],"scenes.json")
-        self.assertEqual(store["scenes"],[])
-        scene={
-            "name":"Integration scene","workbook":"sample.xlsx",
-            "view":{"space":"picture-bounds-normalized-v1","target":[0.1,-0.2,0],
-                    "offset":[0,0,2.5],"quaternion":[0,0,0,1],
-                    "up":[0,1,0],"zoom":1.25},
-            "overlays":[],
-        }
-        def post(revision,payload):
-            request=Request(self.base+"/viewer/scenes.json",
-                data=json.dumps({"revision":revision,"scene":payload}).encode("utf-8"),
-                headers={"Content-Type":"application/json"},method="POST")
-            try:
-                with urlopen(request,timeout=5) as response:
-                    return response.status,json.load(response)
-            except HTTPError as error:
-                return error.code,json.load(error)
-        status,saved=post(store["revision"],scene)
-        self.assertEqual(status,200)
-        self.assertEqual(saved["scenes"][0]["name"],"Integration scene")
-        self.assertEqual(saved["scenes"][0]["view"]["zoom"],1.25)
-        self.assertEqual(self.scene_path.exists(),True)
-        duplicate_status,duplicate=post(saved["revision"],scene)
-        self.assertEqual(duplicate_status,409)
-        self.assertIn("同名场景",duplicate["error"])
-        stale_status,stale=post(store["revision"],{**scene,"name":"Stale"})
-        self.assertEqual(stale_status,409)
-        self.assertIn("重新载入",stale["error"])
-        invalid_status,invalid=post(saved["revision"],{**scene,"name":"Invalid",
-            "view":{**scene["view"],"zoom":float("nan")}})
-        self.assertEqual(invalid_status,400)
-        self.assertIn("缩放比例",invalid["error"])
-        with urlopen(self.base+"/viewer/scenes.json",timeout=5) as response:
-            final=json.load(response)
-        self.assertEqual([item["name"] for item in final["scenes"]],["Integration scene"])
+    def test_scene_store_requires_a_loaded_workbook(self):
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(self.base+"/viewer/scenes.json",timeout=5)
+        self.assertEqual(caught.exception.code,409)
+        payload=json.load(caught.exception)
+        self.assertIn("没有已载入的 XLSX",payload["error"])
+
 
     def test_viewer_is_served(self):
         with urlopen(self.base + "/viewer/index.html", timeout=5) as response:

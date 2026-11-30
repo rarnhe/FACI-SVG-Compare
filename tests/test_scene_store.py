@@ -1,4 +1,4 @@
-"""Validation and durable persistence tests for named CAD scenes."""
+"""Validation and durable persistence tests for XLSX-named scene sidecars."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,15 +18,15 @@ class TestSceneStore(unittest.TestCase):
         self.assets = self.root / "assets"
         folder = self.assets / "BODYv2"
         folder.mkdir(parents=True)
+        self.workbook = self.assets / "luoD.xlsx"
+        self.workbook.write_bytes(b"test workbook placeholder")
         (folder / "R_Cube_20260704101627_+X_PSD.svg").write_text("<svg/>", encoding="utf-8")
         (folder / "R_Cube_20260704101627_+X_1-3-Octave.svg").write_text("<svg/>", encoding="utf-8")
-        (folder / "R_Cube_20260704101627_+X_PSD.csv").write_text("frequency,value\n", encoding="utf-8")
-        self.path = self.assets / "scenes.json"
+        self.path = self.workbook.with_suffix(".json")
 
     def scene(self, name="Fab scene"):
         return {
             "name": name,
-            "workbook": "luoD.xlsx",
             "view": {
                 "space": "picture-bounds-normalized-v1",
                 "target": [0.1, -0.2, 0],
@@ -42,28 +42,27 @@ class TestSceneStore(unittest.TestCase):
                     "psd": "BODYv2/R_Cube_20260704101627_+X_PSD.svg",
                     "octave": "BODYv2/R_Cube_20260704101627_+X_1-3-Octave.svg",
                 },
-                "csvFiles": [{
-                    "name": "R_Cube_20260704101627_+X_PSD.csv",
-                    "path": "BODYv2/R_Cube_20260704101627_+X_PSD.csv",
-                }],
                 "style": {"color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5"},
             }],
         }
 
-    def test_empty_store_is_initialized_and_revision_is_stable(self):
+    def test_missing_sidecar_is_not_created_until_first_save(self):
         first = load_scene_store(self.path, self.assets)
         second = load_scene_store(self.path, self.assets)
         self.assertEqual(first, second)
-        self.assertEqual(first["version"], 1)
         self.assertEqual(first["scenes"], [])
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {
-            "version": 1, "scenes": [],
-        })
+        self.assertFalse(self.path.exists(), "Reading a missing sidecar must not create it")
+        saved = save_scene(self.path, self.assets, first["revision"], self.scene())
+        self.assertTrue(self.path.is_file())
+        self.assertEqual(self.path.name, "luoD.json")
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(document), ["scenes"])
+        self.assertEqual(len(document["scenes"]), 1)
+        self.assertEqual(saved["scenes"], document["scenes"])
 
-    def test_scene_round_trip_keeps_svg_pairs_styles_and_camera(self):
+    def test_scene_round_trip_has_only_nonredundant_fields(self):
         empty = load_scene_store(self.path, self.assets)
         saved = save_scene(self.path, self.assets, empty["revision"], self.scene())
-        self.assertEqual(len(saved["scenes"]), 1)
         scene = saved["scenes"][0]
         self.assertEqual(scene["name"], "Fab scene")
         self.assertEqual(scene["overlays"][0]["style"], {
@@ -72,7 +71,41 @@ class TestSceneStore(unittest.TestCase):
         self.assertEqual(scene["overlays"][0]["files"]["psd"],
                          "BODYv2/R_Cube_20260704101627_+X_PSD.svg")
         self.assertEqual(scene["view"]["target"], [0.1, -0.2, 0.0])
+        self.assertNotIn("version", json.loads(self.path.read_text(encoding="utf-8")))
+        self.assertNotIn("workbook", scene)
+        self.assertNotIn("csvFiles", scene["overlays"][0])
         self.assertEqual(load_scene_store(self.path, self.assets), saved)
+
+    def test_incremental_save_appends_to_existing_workbook_sidecar(self):
+        first = load_scene_store(self.path, self.assets)
+        saved_first = save_scene(self.path, self.assets, first["revision"], self.scene("Fab"))
+        saved_second = save_scene(
+            self.path, self.assets, saved_first["revision"], self.scene("Subfab")
+        )
+        self.assertEqual([item["name"] for item in saved_second["scenes"]], ["Fab", "Subfab"])
+        self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))["scenes"]), 2)
+
+    def test_legacy_application_fields_are_removed_on_next_save(self):
+        first = load_scene_store(self.path, self.assets)
+        save_scene(self.path, self.assets, first["revision"], self.scene())
+        legacy = json.loads(self.path.read_text(encoding="utf-8"))
+        legacy["version"] = 1
+        legacy["scenes"][0]["workbook"] = "luoD.xlsx"
+        legacy["scenes"][0]["overlays"][0]["csvFiles"] = [
+            {"name": "redundant.csv", "path": "BODYv2/redundant.csv"}
+        ]
+        self.path.write_text(json.dumps(legacy), encoding="utf-8")
+        loaded = load_scene_store(self.path, self.assets)
+        self.assertNotIn("workbook", loaded["scenes"][0])
+        self.assertNotIn("csvFiles", loaded["scenes"][0]["overlays"][0])
+        saved_again = save_scene(
+            self.path, self.assets, loaded["revision"], self.scene("Second")
+        )
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(document), ["scenes"])
+        self.assertEqual(len(saved_again["scenes"]), 2)
+        self.assertNotIn("workbook", document["scenes"][0])
+        self.assertNotIn("csvFiles", document["scenes"][0]["overlays"][0])
 
     def test_duplicate_names_and_stale_revisions_are_rejected(self):
         first = load_scene_store(self.path, self.assets)
@@ -115,7 +148,6 @@ class TestSceneStore(unittest.TestCase):
                                load_scene_store(self.path, self.assets)["revision"], scene)
 
     def test_corrupt_store_is_not_silently_overwritten(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("{broken", encoding="utf-8")
         with self.assertRaises(SceneStoreError):
             load_scene_store(self.path, self.assets)
