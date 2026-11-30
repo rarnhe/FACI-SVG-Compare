@@ -1,5 +1,6 @@
 """Real workbook/HTTP fixture for geometric fidelity; expected dimensions live in JS."""
 from importlib import import_module
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile

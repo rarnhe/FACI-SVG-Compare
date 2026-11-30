@@ -101,7 +101,7 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
 def _asset_relative(value: object, assets_dir: Path, suffix: str,
                     *, check_file: bool) -> str:
     if not isinstance(value, str) or not value or len(value) > 2048:
-        raise SceneStoreError("SVG/CSV 资源路径无效")
+        raise SceneStoreError("SVG 资源路径无效")
     if "\\" in value or "\x00" in value or ":" in value:
         raise SceneStoreError("资源路径包含非法字符")
     parts = value.split("/")
