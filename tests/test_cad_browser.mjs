@@ -550,8 +550,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal((await page.request.post(route)).status(),405);
     await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_+Y_2026/07/05_10:16:27',3);
     // The sheet is absent from the selection identity. Selecting the same
-    // test pair through Subfab toggles the existing pair off, then re-adds
-    // one shared overlay rather than creating a duplicate.
+    // test pair through Subfab toggles the existing shared overlay off.
     await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z',null,2,true);
     // The same compact key is already selected from Fab, so Subfab toggles it off.
     const unchanged=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
@@ -709,7 +708,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     });
     await sceneLegend.click({button:'right'});
     await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
-    assert.equal(await page.locator('#psd-overlays img').count(),2);
+    assert.equal(await page.locator('#psd-overlays img').count(),0);
     await page.locator('#scene-list-trigger').click();
     const treeWindow=page.locator('#scene-tree-window');
     await treeWindow.waitFor({state:'visible'});
