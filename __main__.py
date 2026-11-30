@@ -5,6 +5,7 @@ Requires: pip install 'bokeh>=3.8,<4'
 """
 
 import errno
+import json
 from hashlib import sha256
 from datetime import datetime, timedelta
 from html import escape
@@ -24,6 +25,7 @@ from bokeh.models import ColumnDataSource, CustomJS, Div
 from bokeh.plotting import figure
 from bokeh.server.server import Server
 from tornado.web import RequestHandler, StaticFileHandler
+from urllib.parse import urlsplit
 
 # Both the -m package entry and direct "python __main__.py" remain supported.
 if __package__:
@@ -34,6 +36,7 @@ if __package__:
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
     from .cad_svg_catalog import build_ellipse_svg_catalog
+    from .scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 else:
     from xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
@@ -42,6 +45,7 @@ else:
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
     from cad_svg_catalog import build_ellipse_svg_catalog
+    from scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8080"))
@@ -59,6 +63,7 @@ BUILD_REVISION = sha256(
     + (STATIC_DIR / "cad_ui.mjs").read_bytes()
     + (STATIC_DIR / "cad_svg_catalog.py").read_bytes()
     + (STATIC_DIR / "cad_validation.py").read_bytes()
+    + (STATIC_DIR / "scene_store.py").read_bytes()
 ).hexdigest()[:12]
 APP_ID = f"OneThreeOctave-SVG-Compare:Bokeh-Three.js:{BUILD_REVISION}"
 
@@ -130,6 +135,125 @@ def reload_workbook_if_changed(state, asset_dir):
     state["content_revision"] = state.get("content_revision", 0) + int(content_changed)
     return None
 
+
+class SceneStoreHandler(RequestHandler):
+    """Read and append scenes in the sidecar JSON belonging to the loaded XLSX."""
+
+    def initialize(self, state, asset_dir):
+        self.state = state
+        self.asset_dir = Path(asset_dir)
+
+    def _scene_path(self) -> Path:
+        workbook = self.state.get("workbook")
+        if workbook is None:
+            raise SceneStoreConflict("当前没有已载入的 XLSX，无法读取或保存场景")
+        workbook = Path(workbook)
+        if workbook.suffix.lower() != ".xlsx" or workbook.is_symlink():
+            raise SceneStoreError("当前工作簿路径无效")
+        resolved = workbook.resolve()
+        if resolved.parent != self.asset_dir.resolve():
+            raise SceneStoreError("工作簿必须位于 assets 根目录")
+        return resolved.with_suffix(".json")
+
+    def _response(self, path, store):
+        """Rebuild download companions from the current XLSX; never persist them."""
+        wanted = {
+            overlay["key"]
+            for scene in store["scenes"]
+            for overlay in scene["overlays"]
+        }
+        downloads = {}
+        if wanted:
+            sheets = self.state.get("sheets") or []
+            for layer_index, sheet in enumerate(sheets):
+                for object_index, obj in enumerate(sheet.get("objects", [])):
+                    if obj.get("type") != "shape" or obj.get("shape_kind") != "ellipse":
+                        continue
+                    try:
+                        catalog = build_ellipse_svg_catalog(
+                            self.asset_dir, sheets, layer_index, object_index,
+                        )
+                    except (ValueError, OSError, KeyError, IndexError):
+                        continue
+                    for date, axes in catalog.get("pairs", {}).items():
+                        for axis in axes:
+                            key = json.dumps([
+                                catalog.get("folder"), catalog.get("sheet"),
+                                catalog.get("target_kind"), catalog.get("identifier"),
+                                date, axis,
+                            ], ensure_ascii=False, separators=(",", ":"))
+                            if key in wanted:
+                                downloads[key] = (
+                                    catalog.get("csv_files", {}).get(date, {}).get(axis, [])
+                                )
+        scenes = []
+        for scene in store["scenes"]:
+            scenes.append({
+                **scene,
+                "overlays": [
+                    {**overlay, "downloadFiles": downloads.get(overlay["key"], [])}
+                    for overlay in scene["overlays"]
+                ],
+            })
+        return {
+            "filename": path.name,
+            "revision": store["revision"],
+            "scenes": scenes,
+        }
+
+    def set_default_headers(self):
+        self.set_header("Cache-Control", "no-store")
+        self.set_header("X-Content-Type-Options", "nosniff")
+
+    def get(self):
+        try:
+            path = self._scene_path()
+            store = load_scene_store(path, self.asset_dir)
+        except SceneStoreConflict as error:
+            self.set_status(409)
+            self.write({"error": str(error)})
+            return
+        except (SceneStoreError, OSError) as error:
+            self.set_status(500)
+            self.write({"error": str(error)})
+            return
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+        self.write(self._response(path, store))
+
+    def post(self):
+        if len(self.request.body) > 2 * 1024 * 1024:
+            self.set_status(413)
+            self.write({"error": "场景请求超过 2 MiB 限制"})
+            return
+        content_type = self.request.headers.get("Content-Type", "")
+        if not content_type.lower().startswith("application/json"):
+            self.set_status(415)
+            self.write({"error": "场景保存仅接受 application/json"})
+            return
+        origin = self.request.headers.get("Origin")
+        if origin and urlsplit(origin).netloc.lower() != self.request.host.lower():
+            self.set_status(403)
+            self.write({"error": "拒绝跨来源场景写入"})
+            return
+        try:
+            path = self._scene_path()
+            payload = json.loads(self.request.body.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise SceneStoreError("请求必须是 JSON 对象")
+            store = save_scene(
+                path, self.asset_dir,
+                payload.get("revision"), payload.get("scene"),
+            )
+        except SceneStoreConflict as error:
+            self.set_status(409)
+            self.write({"error": str(error)})
+            return
+        except (SceneStoreError, UnicodeError, json.JSONDecodeError, OSError) as error:
+            self.set_status(400)
+            self.write({"error": str(error)})
+            return
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+        self.write(self._response(path, store))
 
 class CadManifestHandler(RequestHandler):
     """Serve a read-only JSON manifest for two linked XLSX sheets."""
@@ -394,6 +518,7 @@ def main():
                 (r"/__onethree_identity__", ApplicationIdentityHandler),
                 (r"/sw\.js", NoServiceWorkerHandler),
                 (r"/viewer/sw\.js", NoServiceWorkerHandler),
+                (r"/viewer/scenes\.json", SceneStoreHandler, {"state": cad_state, "asset_dir": STATIC_DIR / "assets"}),
                 (r"/viewer/cad-layout\.json", CadManifestHandler, {"state": cad_state}),
                 (r"/viewer/workbook-status\.json", WorkbookStatusHandler, {"state": cad_state}),
                 (r"/viewer/cad-image/([0-9]+)/([0-9]+)", CadImageHandler, {"state": cad_state}),

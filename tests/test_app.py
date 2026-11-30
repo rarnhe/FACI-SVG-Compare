@@ -117,11 +117,14 @@ class TestStaticFrontend(unittest.TestCase):
     def test_operation_labels_are_plain_black_and_each_layer_has_own_breadcrumb(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
         self.assertEqual(html.count("滚轮缩放·右键拖动平移·左键拖动旋转"),1)
+        self.assertIn("width:max-content",html)
+        self.assertIn("flex:0 1 auto",html)
         for attr in ('id="fab-selected-info"', 'id="subfab-selected-info"',
                      'class="cad-operation"', 'class="cad-selection"'):
             self.assertIn(attr,html)
         self.assertIn(".cad-operation{",html)
-        self.assertIn("border:1px solid #bfc8cf;border-radius:8px",html)
+        self.assertIn("border:1px solid #bfc8cf",html)
+        self.assertIn("border-radius:8px",html)
         self.assertIn("border-radius:8px",html)
         self.assertIn("bottom:12px;left:12px",html)
         self.assertNotIn('id="selected-info"',html)
@@ -273,6 +276,37 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("font-size:14px",html)
         self.assertIn("border:1px solid #bfc8cf;background:#fff",html)
 
+    def test_named_scene_controls_and_normalized_camera_persistence_are_wired(self):
+        html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
+        viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
+        server=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
+        store=(STATIC_DIR/"scene_store.py").read_text(encoding="utf-8")
+        for item in ('id="scene-list-trigger"', 'id="scene-save-trigger"',
+                     'id="scene-tree-window"', 'role="tree"',
+                     'id="scene-save-backdrop"', 'placeholder="设置待保存场景名"',
+                     '#cad-toolbar', '.scene-trigger', '#scene-tree-window',
+                     '>★</button>', '>☆</button>', '滚轮缩放·右键拖动平移·左键拖动旋转',
+                     'width:max-content', 'flex:0 1 auto'):
+            self.assertIn(item,html)
+        self.assertNotIn('<span>场景</span>',html)
+        self.assertNotIn('保存当前场景',html)
+        self.assertNotIn('id="scene-save-title"',html)
+        for item in ("captureSceneView()", "restoreSceneView(view)",
+                     "captureSceneOverlays()", "restoreSceneOverlays(scene)",
+                     "picture-bounds-normalized-v1", "sceneAssetPath(entry.sourcePair.psd)",
+                     "sceneOperationLabel.textContent=name", "method:'POST'",
+                     "markSceneSelectionChanged()"):
+            self.assertIn(item,viewer)
+        self.assertIn("class SceneStoreHandler",server)
+        self.assertIn('resolved.with_suffix(".json")',server)
+        self.assertNotIn("SCENES_PATH",server)
+        self.assertIn("os.replace(temporary, path)",store)
+        self.assertNotIn("VERSION =",store)
+        self.assertNotIn('"csvFiles":',store)
+        self.assertNotIn('"workbook": workbook',store)
+        self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
+
+
     def test_svg_transparent_overlay_legend_dedup_and_pair_close(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
@@ -317,7 +351,9 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("svg_styling.py",server)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("persistSvgStyle",viewer)
-        self.assertNotIn("method:'POST'",viewer)
+        self.assertIn("method:'POST'",viewer)
+        self.assertIn("fetch('./scenes.json'",viewer)
+        self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("write_ellipse_dates",server)
         self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
@@ -538,6 +574,14 @@ class TestHttpIntegration(unittest.TestCase):
         self.assertNotIn(":v1", app.APP_ID)
         with urlopen(self.base + app.IDENTITY_PATH, timeout=5) as response:
             self.assertEqual(response.read().decode("utf-8"), app.APP_ID)
+
+
+    def test_scene_store_requires_a_loaded_workbook(self):
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(self.base+"/viewer/scenes.json",timeout=5)
+        self.assertEqual(caught.exception.code,409)
+        payload=json.load(caught.exception)
+        self.assertIn("没有已载入的 XLSX",payload["error"])
 
 
     def test_viewer_is_served(self):

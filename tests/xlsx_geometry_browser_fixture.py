@@ -1,5 +1,6 @@
 """Real workbook/HTTP fixture for geometric fidelity; expected dimensions live in JS."""
 from importlib import import_module
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -86,7 +87,8 @@ def main():
                     worksheet_xml='<sheetFormatPr defaultColWidth="50" defaultRowHeight="15"/>'
                                   '<cols><col min="1" max="5" hidden="1"/></cols>'
                                   '<sheetData><row r="1" hidden="1"/></sheetData>')
-        book=base/"geometry.xlsx"
+        assets=base/"assets";assets.mkdir()
+        book=assets/"geometry.xlsx"
         # Replace fixture dummy raster with independently sized real PNGs.
         with ZipFile(raw) as src, ZipFile(book,"w") as dst:
             for name in src.namelist():
@@ -101,7 +103,7 @@ def main():
         sheets=spatial.parse_xlsx(book)
         spatial.validate_two_layer_workbook(sheets)
         # Use production catalog and static handlers with private fixture assets.
-        assets=base/"assets";folder=assets/"BODYv2";folder.mkdir(parents=True)
+        folder=assets/"BODYv2";folder.mkdir(parents=True)
         svg='<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180"><path id="curve" d="M10 60 L100 40 L200 90" stroke="#123456" stroke-width="2" fill="none"/><circle cx="100" cy="40" r="3" fill="#123456"/></svg>'
         for label,date,axis in [
             ("R_Cube","20260704101627","X"),("R_Cube","20260706101627","Z"),
@@ -111,6 +113,7 @@ def main():
             for suffix in ("PSD","1-3-Octave"):
                 (folder/f"{label}_{date}_+{axis}_{suffix}.svg").write_text(svg,encoding="utf-8")
         for name in ("R_Cube_20260704101627_+X_PSD.csv","R_Cube_20260704101528_+X_Time.csv",
+                     "R_Cube_20260706101627_+Z_PSD.csv","R_Cube_20260706101528_+Z_Time.csv",
                      "R_Cube_20260704101626_+X_extra_Time.csv",
                      "R_Cube10_20260704101627_+X_wrong.csv","R_Cube_20260704101627_+Y_wrong.csv"):
             (folder/name).write_text("frequency,value\n1,2\n",encoding="utf-8")
@@ -148,9 +151,16 @@ def main():
             def get(self):
                 import hashlib
                 self.write({"sha256":hashlib.sha256(book.read_bytes()).hexdigest()})
+        class TestSceneDisk(RequestHandler):
+            def get(self):
+                sidecar=book.with_suffix(".json")
+                document=json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.is_file() else None
+                self.write({"exists":sidecar.is_file(),"name":sidecar.name,"document":document})
         application=Application([
             (r"/test-workbook-disk",TestWorkbookDisk),
             (r"/test-workbook-edit",TestWorkbookEdit),
+            (r"/viewer/scenes\.json",app.SceneStoreHandler,{"state":state,"asset_dir":assets}),
+            (r"/test-scene-disk",TestSceneDisk),
             (r"/viewer/cad-svg-catalog/([0-9]+)/([0-9]+)",app.EllipseSvgCatalogHandler,{"state":state}),
             (r"/viewer/assets/(.*)",app.NoCacheIndexHandler,{"path":str(assets)}),
             (r"/viewer/cad-layout\.json",app.CadManifestHandler,{"state":state}),

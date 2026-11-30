@@ -353,6 +353,14 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       assert.fail('Workbook raster and shapes did not initialize');
     };
     await waitForWorkbookScene();
+    assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
+    assert.equal(await page.locator('#scene-save-trigger').textContent(),'☆');
+    assert.equal(await page.locator('#scene-tree-header span').count(),0);
+    assert.equal(await page.locator('#scene-save-dialog h2').count(),0);
+    const toolbarBounds=await page.locator('#cad-toolbar').boundingBox();
+    const cadPaneBounds=await page.locator('#cad-pane').boundingBox();
+    assert.ok(toolbarBounds.width<cadPaneBounds.width-100,
+      JSON.stringify({toolbarBounds,cadPaneBounds}));
     let workbookNavigations=0;
     page.on('framenavigated',frame=>{if(frame===page.mainFrame()) workbookNavigations++;});
     const measured=await page.evaluate(async()=>{
@@ -527,6 +535,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const outsideIndex=beforeSync.layers[0].objects.findIndex(o=>o.name==='Outside');
     const route=fixture.base+'/viewer/cad-svg-catalog/0/'+outsideIndex;
     const beforeDisk=await (await page.request.get(fixture.base+'/test-workbook-disk')).json();
+    const emptySidecar=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
+    assert.deepEqual(emptySidecar,{exists:false,name:'geometry.json',document:null},
+      'opening the scene list must not create the workbook sidecar');
     const catalog=await page.request.get(route);
     assert.equal(catalog.status(),200);
     assert.deepEqual((await catalog.json()).time_descriptions,{});
@@ -595,6 +606,111 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     assert.equal(await page.locator('#octave-overlays img').count(),3);
+
+    // Save a complete named scene: selected PSD/Octave pairs, their styles,
+    // CSV companions, and the shared CAD camera in picture-relative space.
+    const sceneLegend=page.locator('.reference-log-line').first();
+    async function setSceneStyle(menuName,choice) {
+      await sceneLegend.click({button:'right'});
+      await menu.getByRole('menuitem',{name:menuName+' ›'}).click();
+      await menu.getByRole('menuitemradio',{name:choice,exact:true}).click();
+      await menu.waitFor({state:'hidden'});
+    }
+    await setSceneStyle('颜色','紫色');
+    await setSceneStyle('线型','虚线');
+    await setSceneStyle('线宽','3');
+    const setSceneCamera=async()=>page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0],target=layer.controls.target;
+      target.set(42,-31,4);
+      layer.camera.position.set(42+620,-31+340,4+1380);
+      layer.camera.up.set(0,1,0);
+      layer.camera.lookAt(target);
+      layer.renderer.domElement.dispatchEvent(new WheelEvent('wheel',{
+        bubbles:true,cancelable:true,deltaY:-80,
+      }));
+    });
+    const cameraState=async()=>page.evaluate(async()=>{
+      const viewer=await import('/viewer/cad_viewer.js'),layer=viewer.layers[0];
+      return {position:layer.camera.position.toArray(),target:layer.controls.target.toArray(),
+        quaternion:layer.camera.quaternion.toArray(),up:layer.camera.up.toArray(),zoom:viewer.userCadZoom};
+    });
+    await setSceneCamera();
+    const expectedCamera=await cameraState();
+    await page.locator('#scene-save-trigger').click();
+    const sceneInput=page.locator('#scene-name-input');
+    assert.equal(await page.locator('#scene-save-dialog h2').count(),0);
+    assert.equal(await page.locator('#scene-save-dialog').getAttribute('aria-label'),'保存场景');
+    assert.equal(await sceneInput.getAttribute('placeholder'),'设置待保存场景名');
+    await sceneInput.press('Enter'); // Empty placeholder text must not create a scene.
+    assert.equal((await (await page.request.get(fixture.base+'/viewer/scenes.json')).json()).scenes.length,0);
+    await sceneInput.fill('现场巡检');
+    await sceneInput.press('Enter');
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.some(scene=>scene.name==='现场巡检');
+    });
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    assert.equal(savedStore.filename,'geometry.json');
+    assert.equal(savedStore.scenes[0].overlays[0].downloadFiles.length,2,
+      'CSV download companions are derived from the current XLSX and asset folder');
+    const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
+    assert.equal(sidecarDisk.exists,true);
+    assert.equal(sidecarDisk.name,'geometry.json');
+    assert.deepEqual(Object.keys(sidecarDisk.document),['scenes']);
+    const savedScene=sidecarDisk.document.scenes[0];
+    assert.ok(!('version' in sidecarDisk.document));
+    assert.ok(!('workbook' in savedScene));
+    assert.equal(savedScene.overlays.length,3);
+    assert.deepEqual(savedScene.overlays[0].style,
+      {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
+    assert.ok(!('csvFiles' in savedScene.overlays[0]));
+    assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
+    assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
+    assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
+
+    // Change the live camera and remove one pair; selecting the tree item
+    // must reconstruct the previous view and all paired, recolored overlays.
+    await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js'),layer=layers[0];
+      layer.controls.target.set(-300,220,0);
+      layer.camera.position.set(-300,-180,1800);
+      layer.camera.lookAt(layer.controls.target);
+      layer.controls.update();
+    });
+    await sceneLegend.click({button:'right'});
+    await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
+    assert.equal(await page.locator('#psd-overlays img').count(),2);
+    await page.locator('#scene-list-trigger').click();
+    const treeWindow=page.locator('#scene-tree-window');
+    await treeWindow.waitFor({state:'visible'});
+    const paneBounds=await page.locator('#cad-pane').boundingBox();
+    const headerBounds=await page.locator('#scene-tree-header').boundingBox();
+    await page.mouse.move(headerBounds.x+headerBounds.width/2,headerBounds.y+headerBounds.height/2);
+    await page.mouse.down();
+    await page.mouse.move(paneBounds.x+paneBounds.width+180,paneBounds.y+paneBounds.height+180,{steps:4});
+    await page.mouse.up();
+    const movedTree=await treeWindow.boundingBox();
+    assert.ok(movedTree.x>=paneBounds.x-1 && movedTree.y>=paneBounds.y-1 &&
+      movedTree.x+movedTree.width<=paneBounds.x+paneBounds.width+1 &&
+      movedTree.y+movedTree.height<=paneBounds.y+paneBounds.height+1,
+      JSON.stringify({paneBounds,movedTree}));
+    await treeWindow.getByRole('treeitem',{name:'现场巡检'}).click();
+    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===3 &&
+      document.getElementById('cad-operation-label').textContent==='现场巡检');
+    const restoredCamera=await cameraState();
+    for(const key of ['position','target','quaternion','up'])
+      for(let i=0;i<expectedCamera[key].length;i++)
+        near(restoredCamera[key][i],expectedCamera[key][i],'restored camera '+key+'['+i+']');
+    near(restoredCamera.zoom,expectedCamera.zoom,'restored relative CAD zoom');
+    assert.equal(await page.locator('.reference-log-line').first().evaluate(el=>getComputedStyle(el).color),
+      'rgb(152, 78, 163)');
+    const restoredSceneMarkup=await markup();
+    assert.ok(restoredSceneMarkup.includes('#984EA3'));
+    assert.match(restoredSceneMarkup,/stroke-width:\s*3/);
+    assert.match(restoredSceneMarkup,/stroke-dasharray:\s*24 15/);
+
     // Closing via Legend and the CAD menu share the same selection key.
     const stage=page.locator('#fab-stage');
     await clickShape(0,'Inside');
@@ -656,8 +772,12 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await toggle.click();
     await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===4);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
+      'adding a legend item exits the saved-scene label');
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
+      'removing a legend item restores the mouse-operation hint');
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     assert.equal(await page.locator('#octave-overlays img').count(),3);
     await page.keyboard.press('Escape');
