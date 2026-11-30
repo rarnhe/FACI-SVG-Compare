@@ -683,8 +683,6 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         overlayCount:overlays.length,
       };
     });
-    const editUrl=fixture.base+'/test-workbook-edit';
-    const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     const waitForIncremental=async predicate=>{
       await page.waitForFunction(predicate,null,{timeout:15000});
       assert.equal(workbookNavigations,0,'XLSX changes must not navigate/reload the page');
