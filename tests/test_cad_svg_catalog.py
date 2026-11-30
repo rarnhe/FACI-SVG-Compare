@@ -99,11 +99,13 @@ class TestSvgCatalog(unittest.TestCase):
         key = catalog.svg_selection_key(outside, "20260711144049", "Z")
         self.assertEqual(key, '{"folder":"1C","match":"1C","timestamp":"20260711144049","axis":"Z"}')
         self.assertNotRegex(key, r"FAB|SUBFAB|rectangle|ellipse|\.svg")
+        self.assertEqual(catalog.svg_legend_name(outside, "20260711144049", "Z"),
+                         "1C_FAB_+Z_2026/07/11_14:40:49")
         outside["sheet"] = "SUBFAB"
         outside["identifier"] = "another-ellipse"
         self.assertEqual(catalog.svg_selection_key(outside, "20260711144049", "Z"), key)
         self.assertEqual(catalog.svg_legend_name(outside, "20260711144049", "Z"),
-                         "1C_FAB_+Z_2026/07/11_14:40:49")
+                         "1C_SUBFAB_+Z_2026/07/11_14:40:49")
 
     def test_enclosing_textbox_and_rectangle(self):
         objects=sample_objects()
