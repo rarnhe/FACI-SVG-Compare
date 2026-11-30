@@ -595,6 +595,100 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     assert.equal(await page.locator('#octave-overlays img').count(),3);
+
+    // Save a complete named scene: selected PSD/Octave pairs, their styles,
+    // CSV companions, and the shared CAD camera in picture-relative space.
+    const sceneLegend=page.locator('.reference-log-line').first();
+    async function setSceneStyle(menuName,choice) {
+      await sceneLegend.click({button:'right'});
+      await menu.getByRole('menuitem',{name:menuName+' ›'}).click();
+      await menu.getByRole('menuitemradio',{name:choice,exact:true}).click();
+      await menu.waitFor({state:'hidden'});
+    }
+    await setSceneStyle('颜色','紫色');
+    await setSceneStyle('线型','虚线');
+    await setSceneStyle('线宽','3');
+    const setSceneCamera=async()=>page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0],target=layer.controls.target;
+      target.set(42,-31,4);
+      layer.camera.position.set(42+620,-31+340,4+1380);
+      layer.camera.up.set(0,1,0);
+      layer.camera.lookAt(target);
+      layer.camera.zoom*=1.2;
+      layer.camera.updateProjectionMatrix();
+      layer.controls.update();
+    });
+    const cameraState=async()=>page.evaluate(async()=>{
+      const viewer=await import('/viewer/cad_viewer.js'),layer=viewer.layers[0];
+      return {position:layer.camera.position.toArray(),target:layer.controls.target.toArray(),
+        quaternion:layer.camera.quaternion.toArray(),up:layer.camera.up.toArray(),zoom:viewer.userCadZoom};
+    });
+    await setSceneCamera();
+    const expectedCamera=await cameraState();
+    await page.locator('#scene-save-trigger').click();
+    const sceneInput=page.locator('#scene-name-input');
+    assert.equal(await sceneInput.getAttribute('placeholder'),'设置待保存场景名');
+    await sceneInput.press('Enter'); // Empty placeholder text must not create a scene.
+    assert.equal((await (await page.request.get(fixture.base+'/viewer/scenes.json')).json()).scenes.length,0);
+    await sceneInput.fill('现场巡检');
+    await sceneInput.press('Enter');
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.some(scene=>scene.name==='现场巡检');
+    });
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    const savedScene=savedStore.scenes[0];
+    assert.equal(savedScene.overlays.length,3);
+    assert.deepEqual(savedScene.overlays[0].style,
+      {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
+    assert.equal(savedScene.overlays[0].csvFiles.length,2);
+    assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
+    assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
+    assert.equal(await page.locator('#scene-list-trigger').textContent(),'scenes');
+
+    // Change the live camera and remove one pair; selecting the tree item
+    // must reconstruct the previous view and all paired, recolored overlays.
+    await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js'),layer=layers[0];
+      layer.controls.target.set(-300,220,0);
+      layer.camera.position.set(-300,-180,1800);
+      layer.camera.lookAt(layer.controls.target);
+      layer.controls.update();
+    });
+    await sceneLegend.click({button:'right'});
+    await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
+    assert.equal(await page.locator('#psd-overlays img').count(),2);
+    await page.locator('#scene-list-trigger').click();
+    const treeWindow=page.locator('#scene-tree-window');
+    await treeWindow.waitFor({state:'visible'});
+    const paneBounds=await page.locator('#cad-pane').boundingBox();
+    const headerBounds=await page.locator('#scene-tree-header').boundingBox();
+    await page.mouse.move(headerBounds.x+headerBounds.width/2,headerBounds.y+headerBounds.height/2);
+    await page.mouse.down();
+    await page.mouse.move(paneBounds.x+paneBounds.width+180,paneBounds.y+paneBounds.height+180,{steps:4});
+    await page.mouse.up();
+    const movedTree=await treeWindow.boundingBox();
+    assert.ok(movedTree.x>=paneBounds.x-1 && movedTree.y>=paneBounds.y-1 &&
+      movedTree.x+movedTree.width<=paneBounds.x+paneBounds.width+1 &&
+      movedTree.y+movedTree.height<=paneBounds.y+paneBounds.height+1,
+      JSON.stringify({paneBounds,movedTree}));
+    await treeWindow.getByRole('treeitem',{name:'现场巡检'}).click();
+    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===3 &&
+      document.getElementById('cad-operation-label').textContent==='现场巡检');
+    const restoredCamera=await cameraState();
+    for(const key of ['position','target','quaternion','up'])
+      for(let i=0;i<expectedCamera[key].length;i++)
+        near(restoredCamera[key][i],expectedCamera[key][i],'restored camera '+key+'['+i+']');
+    near(restoredCamera.zoom,expectedCamera.zoom,'restored relative CAD zoom');
+    assert.equal(await page.locator('.reference-log-line').first().evaluate(el=>getComputedStyle(el).color),
+      'rgb(152, 78, 163)');
+    const restoredSceneMarkup=await markup();
+    assert.ok(restoredSceneMarkup.includes('#984EA3'));
+    assert.match(restoredSceneMarkup,/stroke-width:\s*3/);
+    assert.match(restoredSceneMarkup,/stroke-dasharray:\s*24 15/);
+
     // Closing via Legend and the CAD menu share the same selection key.
     const stage=page.locator('#fab-stage');
     await clickShape(0,'Inside');
