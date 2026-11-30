@@ -917,7 +917,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       return layers[0].hoverable[0]===window.__meshBeforeNotes;
     }),true,'description-only updates do not rebuild the CAD scene');
     assert.equal(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].camera.zoom),beforeView.zoom);
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
     const beforeCorrupt=workbookNavigations;
     await page.request.post(editUrl+'?action=corrupt');
     await page.locator('#workbook-reload-warning').waitFor({state:'visible',timeout:10000});
