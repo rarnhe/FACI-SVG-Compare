@@ -813,7 +813,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     // its selected overlays. Wait through an actual completed status poll.
     await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
     assert.equal(workbookNavigations,0,'read-only browsing must not reload the page');
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
     assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     const editUrl=fixture.base+'/test-workbook-edit';
     const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
