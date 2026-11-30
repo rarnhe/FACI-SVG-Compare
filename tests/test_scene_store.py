@@ -1,13 +1,11 @@
-"""Strict schema validation and append-only persistence for XLSX scene sidecars."""
+"""Strict schema validation and create-or-update persistence for XLSX scene sidecars."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scene_store import (
-    SceneAlreadyExists, SceneStoreConflict, SceneStoreError,
-    load_scene_store, save_scene,
-)
+from scene_store import SceneStoreConflict, SceneStoreError, load_scene_store, save_scene
 
 
 class TestSceneStore(unittest.TestCase):
@@ -54,6 +52,7 @@ class TestSceneStore(unittest.TestCase):
         self.assertEqual(list(document), ["scenes"])
         self.assertEqual(len(document["scenes"]), 1)
         self.assertEqual(saved["scenes"], document["scenes"])
+        self.assertEqual(saved["scenes"][0]["updated_at"], saved["scenes"][0]["created_at"])
 
     def test_scene_round_trip_persists_only_key_and_style_for_each_overlay(self):
         empty = load_scene_store(self.path, self.assets)
@@ -61,13 +60,14 @@ class TestSceneStore(unittest.TestCase):
         scene = saved["scenes"][0]
         overlay = scene["overlays"][0]
         self.assertEqual(scene["name"], "Fab scene")
+        self.assertTrue(scene["created_at"])
+        self.assertEqual(scene["updated_at"], scene["created_at"])
         self.assertEqual(overlay["key"],
                          '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}')
         self.assertEqual(list(overlay), ["key", "style"])
         self.assertEqual(overlay["style"], {
             "color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5",
         })
-        self.assertNotIn("updated_at", scene)
         self.assertEqual(scene["view"]["target"], [0.1, -0.2, 0.0])
         document = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(list(document), ["scenes"])
@@ -89,7 +89,7 @@ class TestSceneStore(unittest.TestCase):
         self.assertNotIn("FAB", overlay["key"])
         self.assertNotIn("ellipse", overlay["key"].lower())
 
-    def test_incremental_save_appends_without_updated_timestamp_or_labels(self):
+    def test_incremental_save_appends_new_scenes_with_timestamps(self):
         first = load_scene_store(self.path, self.assets)
         saved_first = save_scene(self.path, self.assets, first["revision"], self.scene("Fab"))
         saved_second = save_scene(
@@ -97,10 +97,53 @@ class TestSceneStore(unittest.TestCase):
         )
         self.assertEqual([item["name"] for item in saved_second["scenes"]], ["Fab", "Subfab"])
         for scene in saved_second["scenes"]:
-            self.assertNotIn("updated_at", scene)
+            self.assertTrue(scene["created_at"])
+            self.assertTrue(scene["updated_at"])
+            self.assertEqual(scene["updated_at"], scene["created_at"])
             for overlay in scene["overlays"]:
                 self.assertEqual(list(overlay), ["key", "style"])
         self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))["scenes"]), 2)
+
+    def test_duplicate_name_updates_existing_scene_case_insensitively(self):
+        first_time = "2026-11-30T10:00:00Z"
+        update_time = "2026-11-30T10:05:00Z"
+        with patch("scene_store._now", side_effect=[first_time, update_time]):
+            empty = load_scene_store(self.path, self.assets)
+            created = save_scene(self.path, self.assets, empty["revision"], self.scene())
+            original = created["scenes"][0]
+            replacement = self.scene("  fab SCENE ")
+            replacement["view"]["zoom"] = 2.0
+            updated = save_scene(
+                self.path, self.assets, created["revision"], replacement
+            )
+
+        self.assertEqual(len(updated["scenes"]), 1)
+        result = updated["scenes"][0]
+        self.assertEqual(result["name"], "Fab scene")
+        self.assertEqual(result["id"], original["id"])
+        self.assertEqual(result["created_at"], first_time)
+        self.assertEqual(result["updated_at"], update_time)
+        self.assertEqual(result["view"]["zoom"], 2.0)
+        disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(len(disk["scenes"]), 1)
+        self.assertEqual(disk["scenes"][0]["updated_at"], update_time)
+
+    def test_current_sidecar_without_updated_at_remains_compatible(self):
+        first = load_scene_store(self.path, self.assets)
+        created = save_scene(self.path, self.assets, first["revision"], self.scene())
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+        document["scenes"][0].pop("updated_at")
+        self.path.write_text(json.dumps(document), encoding="utf-8")
+
+        loaded = load_scene_store(self.path, self.assets)
+        self.assertEqual(loaded["scenes"][0]["updated_at"],
+                         loaded["scenes"][0]["created_at"])
+        self.assertEqual(loaded["scenes"][0]["id"], created["scenes"][0]["id"])
+        saved = save_scene(self.path, self.assets, loaded["revision"], self.scene("Second"))
+        disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["scenes"][0]["updated_at"], disk["scenes"][0]["created_at"])
+        self.assertTrue(disk["scenes"][1]["updated_at"])
+        self.assertEqual(len(saved["scenes"]), 2)
 
     def test_legacy_sidecar_is_replaced_instead_of_migrated(self):
         legacy = {
@@ -154,8 +197,9 @@ class TestSceneStore(unittest.TestCase):
     def test_duplicate_names_and_stale_revisions_are_rejected(self):
         first = load_scene_store(self.path, self.assets)
         saved = save_scene(self.path, self.assets, first["revision"], self.scene())
-        with self.assertRaises(SceneAlreadyExists):
-            save_scene(self.path, self.assets, saved["revision"], self.scene("fab SCENE"))
+        replacement = self.scene("FAB SCENE")
+        updated = save_scene(self.path, self.assets, saved["revision"], replacement)
+        self.assertEqual(len(updated["scenes"]), 1)
         with self.assertRaises(SceneStoreConflict):
             save_scene(self.path, self.assets, first["revision"], self.scene("Second"))
 

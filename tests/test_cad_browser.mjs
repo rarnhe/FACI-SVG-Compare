@@ -660,7 +660,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       return data.scenes.some(scene=>scene.name==='现场巡检');
     });
     await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
-    const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    let savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
     assert.equal(savedStore.filename,'geometry.json');
     assert.equal(savedStore.scenes[0].overlays[0].downloadFiles.length,0,
       'CSV companions are resolved from the selected key without being persisted');
@@ -671,13 +671,51 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(savedStore.scenes[0].overlays[0].label,
       'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
       'the display label is reconstructed from the current CAD catalog');
+    const originalScene=savedStore.scenes[0];
+    assert.ok(originalScene.created_at);
+    assert.ok(originalScene.updated_at);
+
+    // Saving a second scene and then reusing the first name updates the first
+    // scene in place instead of appending a duplicate.
+    await page.locator('#scene-save-trigger').click();
+    await sceneInput.fill('另一个场景');
+    await sceneInput.press('Enter');
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.length===2;
+    });
+    const twoScenes=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    const secondScene=twoScenes.scenes.find(item=>item.name==='另一个场景');
+    assert.ok(secondScene);
+
+    await page.locator('#scene-save-trigger').click();
+    await sceneInput.fill(' 现场巡检 ');
+    await sceneInput.press('Enter');
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.length===2 &&
+        data.scenes.some(scene=>scene.name==='现场巡检' && scene.updated_at);
+    });
+    savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    assert.equal(savedStore.scenes.length,2);
+    const updatedScene=savedStore.scenes.find(item=>item.name==='现场巡检');
+    assert.equal(updatedScene.id,originalScene.id);
+    assert.equal(updatedScene.created_at,originalScene.created_at);
+    assert.ok(updatedScene.updated_at);
+    assert.equal(savedStore.scenes.find(item=>item.name==='另一个场景').id,secondScene.id);
+
     const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
     assert.equal(sidecarDisk.exists,true);
     assert.equal(sidecarDisk.name,'geometry.json');
     assert.deepEqual(Object.keys(sidecarDisk.document),['scenes']);
-    const savedScene=sidecarDisk.document.scenes[0];
+    assert.equal(sidecarDisk.document.scenes.length,2);
+    const savedScene=sidecarDisk.document.scenes.find(item=>item.name==='现场巡检');
     assert.ok(!('version' in sidecarDisk.document));
     assert.ok(!('workbook' in savedScene));
+    assert.ok(savedScene.updated_at);
+    assert.equal(savedScene.updated_at,updatedScene.updated_at);
     assert.equal(savedScene.overlays.length,1);
     assert.deepEqual(savedScene.overlays[0].style,
       {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
@@ -688,7 +726,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       assert.ok(!('target_kind' in identity));
       assert.ok(!('identifier' in identity));
       assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\.svg/i.test(overlay.key));
-      assert.ok(!('updated_at' in savedScene));
+      assert.ok(!('updated_at' in overlay));
     }
     const outsideSaved=savedScene.overlays[0];
     assert.deepEqual(JSON.parse(outsideSaved.key),{

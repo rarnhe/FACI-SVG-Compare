@@ -304,7 +304,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("VERSION =",store)
         self.assertNotIn('"csvFiles":',store)
         self.assertNotIn('"workbook": workbook',store)
-        self.assertNotIn('"updated_at":',store)
+        self.assertIn('"updated_at": now',store)
         self.assertIn("_selection_key(overlay.get(\"key\"))",store)
         self.assertIn("svg_selection_key(catalog, date, axis)",server)
         self.assertIn("svg_legend_name(catalog, date, axis)",server)

@@ -34,7 +34,7 @@ class SceneStoreConflict(SceneStoreError):
 
 
 class SceneAlreadyExists(SceneStoreConflict):
-    """Scene names are unique, ignoring case and surrounding whitespace."""
+    """Legacy exception retained for compatibility; duplicate names now update in place."""
 
 
 def _now() -> str:
@@ -201,9 +201,12 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
                    stored: bool = False) -> dict:
     if not isinstance(value, dict):
         raise SceneStoreError("场景必须是 JSON 对象")
-    expected_fields = ({"name", "view", "overlays", "id", "created_at"}
-                       if stored else {"name", "view", "overlays"})
-    if set(value) != expected_fields:
+    input_fields = {"name", "view", "overlays"}
+    stored_fields = input_fields | {"id", "created_at"}
+    allowed_fields = ({frozenset(stored_fields),
+                       frozenset(stored_fields | {"updated_at"})}
+                      if stored else {frozenset(input_fields)})
+    if frozenset(value) not in allowed_fields:
         raise SceneStoreError("场景字段不符合当前 JSON 格式")
     name = value.get("name")
     if not isinstance(name, str):
@@ -240,7 +243,14 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
         created = value.get("created_at")
         if not isinstance(created, str) or not created:
             raise SceneStoreError("场景创建时间戳无效")
-        result.update({"id": scene_id, "created_at": created})
+        updated = value.get("updated_at", created)
+        if not isinstance(updated, str) or not updated:
+            raise SceneStoreError("场景更新时间戳无效")
+        result.update({
+            "id": scene_id,
+            "created_at": created,
+            "updated_at": updated,
+        })
     return result
 
 
@@ -256,21 +266,42 @@ def load_scene_store(path: Path, assets_dir: Path) -> dict:
 
 def save_scene(path: Path, assets_dir: Path, expected_revision: object,
                scene_value: object) -> dict:
-    """Append one uniquely named scene, using an atomic revision-checked write."""
+    """Create a scene or update the existing scene with the same normalized name."""
     with _LOCK:
         raw, document = _read_document(path)
         current_revision = sha256(raw).hexdigest()
         if not isinstance(expected_revision, str) or expected_revision != current_revision:
             raise SceneStoreConflict("场景列表已被其他操作更新，请重新载入后再保存")
-        if len(document["scenes"]) >= MAX_SCENES:
-            raise SceneStoreError("场景数量已达到 500 个上限")
+
         scene = validate_scene(scene_value, assets_dir, check_files=True)
-        if any(item["name"].casefold() == scene["name"].casefold()
-               for item in document["scenes"]):
-            raise SceneAlreadyExists("同名场景已经存在，请更换名称")
+        scenes = list(document["scenes"])
+        existing_index = next(
+            (index for index, item in enumerate(scenes)
+             if item["name"].casefold() == scene["name"].casefold()),
+            None,
+        )
         now = _now()
-        scene.update({"id": str(uuid.uuid4()), "created_at": now})
-        updated = {"scenes": [*document["scenes"], scene]}
+        if existing_index is None:
+            if len(scenes) >= MAX_SCENES:
+                raise SceneStoreError("场景数量已达到 500 个上限")
+            scene.update({
+                "id": str(uuid.uuid4()),
+                "created_at": now,
+                "updated_at": now,
+            })
+            scenes.append(scene)
+        else:
+            existing = scenes[existing_index]
+            # Keep the original identity and display name; replace its saved state.
+            scene["name"] = existing["name"]
+            scene.update({
+                "id": existing["id"],
+                "created_at": existing["created_at"],
+                "updated_at": now,
+            })
+            scenes[existing_index] = scene
+
+        updated = {"scenes": scenes}
         encoded = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(encoded) > MAX_STORE_BYTES:
             raise SceneStoreError("保存后场景文件将超过 4 MiB 限制")

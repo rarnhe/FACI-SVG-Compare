@@ -1503,10 +1503,11 @@ async function persistCurrentScene() {
     }
     sceneStoreRevision=result.revision;
     sceneStoreScenes=result.scenes;
-    const saved=sceneStoreScenes[sceneStoreScenes.length-1];
+    const saved=sceneStoreScenes.find(item=>
+      item.name.trim().toLowerCase()===name.toLowerCase());
     activeSceneId=saved?.id??null;
-    sceneOperationLabel.textContent=name;
-    sceneOperationLabel.title=name;
+    sceneOperationLabel.textContent=saved?.name??name;
+    sceneOperationLabel.title=saved?.name??name;
     renderSceneTree();
     sceneSaveBackdrop.hidden=true;
     sceneSaveError.textContent='';
