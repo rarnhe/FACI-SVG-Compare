@@ -73,8 +73,8 @@ def anchors(w,h):
         shape("Rotated","rectangle",100,35,80,30,5,32,anchor_scale=a),
         shape("Cube","rectangle",30,110,70,50,6,alt="z=0.5x",anchor_scale=a),
         shape("Inside","ellipse",55,125,12,12,7,alt="20260704101627-第一条说明_x000D_20260706101627-第二-条说明，设备运行期间持续观察振动变化并记录各方向测量数据，确认设备状态及现场测试条件，随后复核测点编号、设备负载、运行工况、环境温度和测量仪器设置，并记录复测时间与现场人员的观察结果。",anchor_scale=a),
-        shape("Partial","ellipse",94,125,12,12,8,alt="20260706101627-局部测点",anchor_scale=a),
-        shape("Outside","ellipse",220,125,12,12,9,anchor_scale=a),
+        shape("Partial","ellipse",94,125,12,8,8,rotation=30,alt="20260706101627-局部测点",anchor_scale=a),
+        shape("Outside","ellipse",220,125,18,8,9,rotation=45,alt="保留普通文字_x000D_20250101000000-过期",anchor_scale=a),
     ])
 
 
@@ -115,12 +115,46 @@ def main():
                      "R_Cube10_20260704101627_+X_wrong.csv","R_Cube_20260704101627_+Y_wrong.csv"):
             (folder/name).write_text("frequency,value\n1,2\n",encoding="utf-8")
         app.STATIC_DIR=base
-        state={"workbook":book,"sheets":sheets,
-               "manifest":service.build_cad_manifest(book,sheets,assets)}
+        state=app.build_workbook_snapshot(book,sheets,assets,spatial.workbook_signature(book))
+        state["generation"]=0
+        from tornado.web import RequestHandler
+        class TestWorkbookEdit(RequestHandler):
+            def post(self):
+                action=self.get_argument("action")
+                if action=="rename":
+                    with ZipFile(book) as z:
+                        entries=[(i,z.read(i)) for i in z.infolist()]
+                    with ZipFile(book,"w") as z:
+                        for info,data in entries:
+                            if info.filename=="xl/drawings/drawing1.xml":
+                                data=data.replace(b'name="Outside"',b'name="OutsideUpdated"')
+                                data=data.replace(b'x="2857500"',b'x="2952750"')
+                            z.writestr(info,data)
+                elif action=="notes":
+                    with ZipFile(book) as z:
+                        entries=[(i,z.read(i)) for i in z.infolist()]
+                    with ZipFile(book,"w") as z:
+                        for info,data in entries:
+                            if info.filename=="xl/drawings/drawing1.xml":
+                                data=data.replace("第一条说明".encode("utf-8"),"外部更新的说明".encode("utf-8"))
+                            z.writestr(info,data)
+                elif action=="corrupt":
+                    self.application.saved_book=book.read_bytes()
+                    book.write_bytes(b"invalid xlsx")
+                elif action=="restore":
+                    book.write_bytes(self.application.saved_book)
+                self.write({"action":action})
+        class TestWorkbookDisk(RequestHandler):
+            def get(self):
+                import hashlib
+                self.write({"sha256":hashlib.sha256(book.read_bytes()).hexdigest()})
         application=Application([
+            (r"/test-workbook-disk",TestWorkbookDisk),
+            (r"/test-workbook-edit",TestWorkbookEdit),
             (r"/viewer/cad-svg-catalog/([0-9]+)/([0-9]+)",app.EllipseSvgCatalogHandler,{"state":state}),
             (r"/viewer/assets/(.*)",app.NoCacheIndexHandler,{"path":str(assets)}),
             (r"/viewer/cad-layout\.json",app.CadManifestHandler,{"state":state}),
+            (r"/viewer/workbook-status\.json",app.WorkbookStatusHandler,{"state":state}),
             (r"/viewer/cad-image/([0-9]+)/([0-9]+)",app.CadImageHandler,{"state":state}),
             (r"/viewer/(.*)",app.NoCacheIndexHandler,{"path":str(ROOT)}),
         ])

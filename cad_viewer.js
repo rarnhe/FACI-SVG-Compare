@@ -1,7 +1,7 @@
 // Linked Fab/Subfab Excel CAD viewer. Each picture starts at (0,0) in local XY.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, reconstructedCircleRadius } from './cad_geometry.mjs';
+import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, ellipseRadii } from './cad_geometry.mjs';
 import {
   INITIAL_REFERENCE_SPLIT, selectOnButton, selectionParts, shapeAncestors, shapeLabel,
   pictureLayerScales, fitSvgPane, clampMainDivider, clampReferenceSplit,
@@ -298,6 +298,7 @@ function drawShape(layer,item,rectangles=[]) {
   // Keep the real rectangle height/ellipse elevation while making the
   // textbox a true bottom layer and ellipses the topmost shape layer.
   const raisedZ=kindForElevation(item, r, rectangles,layer);
+  group.userData.isWorkbookObjectGroup=true;
   group.position.set(r.x+w/2,r.y-h/2,raisedZ+cadShapeZOffset(kind));
   group.rotation.z=r.rotation;
   group.renderOrder=priority;
@@ -314,10 +315,12 @@ function drawShape(layer,item,rectangles=[]) {
   });
   let clickTarget;
   if(kind==='ellipse') {
-    // Per drawing requirement: the diagonals meet at the center, and
-    // upper-left -> lower-right is the diameter (not the minor axis).
-    const radius=reconstructedCircleRadius(w,h);
-    clickTarget=new THREE.Mesh(new THREE.CircleGeometry(radius,72),mat);
+    // Scale the unit disk's vertices, not its parent: the outline and
+    // picking mesh share the original local XLSX width/height and rotation.
+    const {rx,ry}=ellipseRadii(w,h);
+    const ellipseGeometry=new THREE.CircleGeometry(1,72);
+    ellipseGeometry.scale(rx,ry,1);
+    clickTarget=new THREE.Mesh(ellipseGeometry,mat);
     clickTarget.position.z=0.5;
     clickTarget.renderOrder=2;
     group.add(clickTarget);
@@ -403,6 +406,7 @@ function drawImage(layer,item,texture) {
   if(!texture) return;
   const r=toWorldRect(item,layer);
   const group=new THREE.Group();
+  group.userData.isWorkbookObjectGroup=true;
   group.position.set(r.x+r.width/2,r.y-r.height/2,0);
   group.rotation.z=r.rotation;
   group.renderOrder=CAD_DRAW_ORDER.image;
@@ -574,13 +578,14 @@ function showAxisSubmenu(layer,button,date,catalog) {
     pane.append(item);
   }
   pane.hidden=false;
-  const note=layer.menu.selectedObject?.time_descriptions?.[date]||'';
+  const note=catalog.time_descriptions?.[date]||'';
   layer.menu.description.textContent=note;
   layer.menu.description.hidden=!note;
   refreshAxisChecks();
   positionAxisPanels(layer);
 }
 
+let workbookGeneration=0;
 async function openContextMenu(layer,clientX,clientY,selectedObject) {
   closeContextMenus();
   layer.menu.selectedObject=selectedObject;
@@ -590,6 +595,7 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
   menu.style.left=((clientX-bounds.left)/pageZoom)+'px';
   menu.style.top=((clientY-bounds.top)/pageZoom)+'px';
   menu.replaceChildren();
+  menu.title='';
   menu.hidden=false;
   const placeholder=document.createElement('div');
   placeholder.textContent='查找 SVG 日期…';
@@ -599,8 +605,11 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
   try {
     const index=layer.objects.indexOf(selectedObject);
     const response=await fetch('./cad-svg-catalog/'+layer.layerIndex+'/'+index,
-                               {cache:'no-store'});
-    if(!response.ok) throw new Error('SVG catalog HTTP '+response.status);
+                               {headers:{'X-CAD-Generation':String(workbookGeneration)},cache:'no-store'});
+    if(!response.ok) {
+      const detail=await response.json().catch(()=>({}));
+      throw new Error(detail.error||'SVG catalog HTTP '+response.status);
+    }
     const catalog=await response.json();
     if(layer.menu.requestId!==id) return;
     menu.replaceChildren();
@@ -637,7 +646,7 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
   } catch(error) {
     if(layer.menu.requestId!==id) return;
     console.error('SVG catalog lookup failed:',error);
-    placeholder.textContent='SVG 日期查询失败';
+    placeholder.textContent='SVG 日期查询失败：'+error.message;
   }
 }
 
@@ -858,7 +867,7 @@ function applyReferenceImage(key,url,width,height) {
   image.src=url;
   image.style.display='block';
   placeholder.hidden=true;
-  referenceImages.set(key,{element:image,ratio:height/width});
+  referenceImages.set(key,{element:image,ratio:height/width,url});
 }
 
 function prefetchSvg(url) {
@@ -1261,11 +1270,162 @@ function watchDpr() {
 }
 watchDpr();
 
+const WORKBOOK_POLL_MS=1500;
+function showWorkbookWarning(message) {
+  const warning=document.getElementById('workbook-reload-warning');
+  if(warning) {
+    warning.textContent=message||'';
+    warning.hidden=!message;
+  }
+}
+
+function disposeWorkbookGroup(group) {
+  group.traverse(node=>{
+    if(node.geometry && node.geometry!==outlineCylinder) node.geometry.dispose();
+    if(node.material) {
+      const materials=Array.isArray(node.material)?node.material:[node.material];
+      for(const material of materials) {
+        material.map?.dispose();
+        material.dispose();
+      }
+    }
+  });
+  group.parent?.remove(group);
+}
+
+async function applyWorkbookUpdate(data) {
+  const geometryChanged=data.generation!==workbookGeneration;
+  if(!geometryChanged) {
+    // Notes/metadata-only edits update the object references consumed by
+    // picking and menus. Keep all WebGL objects, cameras and overlays intact.
+    for(let i=0;i<layers.length;i++) {
+      const layer=layers[i],previous=layer.objects,next=data.layers[i]?.objects||[];
+      for(const mesh of layer.hoverable) {
+        const index=previous.indexOf(mesh.userData.cadObject);
+        if(index>=0 && next[index]) mesh.userData.cadObject=next[index];
+      }
+      layer.objects=next;
+      layer.sheetName=data.layers[i]?.sheet||'';
+      layer.images=next.filter(item=>item.type==='image');
+    }
+  } else {
+    // Keep each camera's complete view transform. Geometry/image changes
+    // replace only CAD scene roots, never the page or the SVG/curve DOM.
+    const views=layers.map(layer=>({
+      position:layer.camera.position.clone(),
+      quaternion:layer.camera.quaternion.clone(),
+      up:layer.camera.up.clone(),
+      target:layer.controls.target.clone(),
+      zoom:layer.camera.zoom,
+    }));
+    closeContextMenus();
+    const layerImages=data.layers.map(src=>
+      src?.objects?.find(item=>item.type==='image')||null);
+    const textures=await Promise.all(layerImages.map(item=>
+      loadCadTexture(item?.image_url)));
+    const bounds=layerImages.map(item=>({
+      width:(item?.bounds_emu?.width||9525)*EMU_TO_PX,
+      height:(item?.bounds_emu?.height||9525)*EMU_TO_PX,
+    }));
+    const transforms=pictureLayerScales(bounds);
+
+    textTextures.length=0;
+    for(let i=0;i<layers.length;i++) {
+      const layer=layers[i],layerData=data.layers[i]||{};
+      for(const child of [...layer.scene.children]) {
+        if(child.userData.isWorkbookObjectGroup) disposeWorkbookGroup(child);
+      }
+      layer.clickable=[];
+      layer.hoverable=[];
+      layer.outlineMeshes=[];
+      layer.outlineZoom=null;
+      layer.selectedMesh=null;
+      layer.selectedInfo.textContent='';
+      layer.objects=layerData.objects||[];
+      layer.sheetName=layerData.sheet||'';
+      layer.scaleX=transforms[i]?.x||1;
+      layer.scaleY=layer.scaleX;
+      layer.images=layerImages[i]?[layerImages[i]]:[];
+      if(!layerData.available) continue;
+      const rectangles=rectangleSpecs(layer.objects,obj=>toWorldRect(obj,layer));
+      for(const item of layer.objects) {
+        if(item.type==='image') drawImage(layer,item,textures[i]);
+        if(item.type==='shape') drawShape(layer,item,rectangles);
+      }
+    }
+
+    collectPictureBounds();
+    const stage=layers[0].stage;
+    baseFitScale=fitScale(Math.max(1,stage.clientWidth),Math.max(1,stage.clientHeight));
+    userCadZoom=views[0].zoom/baseFitScale;
+    syncing=true;
+    try {
+      for(let i=0;i<layers.length;i++) {
+        const layer=layers[i],view=views[i];
+        layer.camera.position.copy(view.position);
+        layer.camera.quaternion.copy(view.quaternion);
+        layer.camera.up.copy(view.up);
+        layer.controls.target.copy(view.target);
+        layer.controls.minZoom=baseFitScale*MIN_USER_ZOOM;
+        layer.controls.maxZoom=baseFitScale*MAX_USER_ZOOM;
+        layer.camera.zoom=view.zoom;
+        layer.camera.updateProjectionMatrix();
+        layer.controls.update();
+      }
+    } finally {syncing=false;}
+    scheduleCadResize();
+  }
+
+  workbookGeneration=data.generation??workbookGeneration;
+  workbookName=data.workbook||workbookName;
+  document.title=workbookName.replace(/\\.xlsx$/i,'')||'Fab / Subfab CAD';
+  showWorkbookWarning(data.reload_warning);
+  for(const key of ['psd','octave']) {
+    const info=data.reference_svgs?.[key];
+    if(info?.available && referenceImages.get(key)?.url!==info.url)
+      referenceImage(key,info);
+  }
+}
+function watchWorkbook(initialRevision) {
+  let appliedRevision=initialRevision;
+  let stopped=false,timer=null;
+  const stop=()=>{stopped=true;clearTimeout(timer);};
+  window.addEventListener('pagehide',stop,{once:true});
+  const poll=async()=>{
+    if(stopped) return;
+    try {
+      const response=await fetch('./workbook-status.json',{cache:'no-store'});
+      if(!response.ok) throw new Error('Workbook status HTTP '+response.status);
+      const status=await response.json();
+      if(stopped) return;
+      showWorkbookWarning(status.reload_warning);
+      if(!status.reload_warning && status.content_revision!==appliedRevision) {
+        const manifestResponse=await fetch('./cad-layout.json',{cache:'no-store'});
+        if(!manifestResponse.ok) throw new Error('CAD layout HTTP '+manifestResponse.status);
+        const data=await manifestResponse.json();
+        if(stopped) return;
+        if(!data.reload_warning) {
+          await applyWorkbookUpdate(data);
+          appliedRevision=data.content_revision??status.content_revision;
+        } else {
+          showWorkbookWarning(data.reload_warning);
+        }
+      }
+    } catch(error) {
+      if(!stopped) showWorkbookWarning('暂时无法检查 XLSX 更新，将自动重试');
+    } finally {
+      if(!stopped) timer=setTimeout(poll,WORKBOOK_POLL_MS);
+    }
+  };
+  timer=setTimeout(poll,WORKBOOK_POLL_MS);
+}
 async function initialize() {
   try {
     const response=await fetch('./cad-layout.json',{cache:'no-store'});
     if(!response.ok) throw new Error('CAD layout HTTP '+response.status);
     const data=await response.json();
+    workbookGeneration=data.generation??0;
+    showWorkbookWarning(data.reload_warning);
     workbookName=data.workbook || '';
     document.title=workbookName.replace(/\.xlsx$/i,'') || 'Fab / Subfab CAD';
 
@@ -1302,6 +1462,8 @@ async function initialize() {
     initialFit();
     referenceImage('psd',data.reference_svgs?.psd);
     referenceImage('octave',data.reference_svgs?.octave);
+    // Synthetic/static manifests without a status endpoint keep working.
+    if(Number.isInteger(data.content_revision)) watchWorkbook(data.content_revision);
   } catch(error) {
     console.error('CAD layout failed:',error);
   }

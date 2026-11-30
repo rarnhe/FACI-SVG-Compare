@@ -130,7 +130,7 @@ class TestStartupWithXlsx(TestCase):
                 server.assert_not_called()
                 browser.assert_not_called()
 
-    def test_reconstructed_circle_hitting_two_disjoint_rectangles_blocks_startup(self):
+    def test_ellipse_hitting_two_disjoint_rectangles_blocks_startup(self):
         shapes=__import__("importlib").import_module(f"{ROOT.name}.tests.test_xlsx_spatial")
         emu=9525
         def anchored(x,y,w,h,shape_xml):

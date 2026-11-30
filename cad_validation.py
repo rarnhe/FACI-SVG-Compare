@@ -1,7 +1,7 @@
 """Validate 2D Excel CAD geometry before starting Bokeh.
 
 Units are 96-DPI reference pixels; rectangles may carry DrawingML rotation.
-The reconstructed circle's diameter is the diagonal of the ellipse anchor box.
+Ellipses retain the saved width, height and rotation of their anchor box.
 A collision is reported per sheet, independently of the picture origin.
 """
 
@@ -60,35 +60,44 @@ def rectangles_overlap(a: Rectangle, b: Rectangle) -> bool:
     return True
 
 
-def circle_relation(circle: dict, rectangle: Rectangle) -> str:
-    """'inside', 'partial', or 'outside' for the RECONSTRUCTED circle."""
-    bounds = circle["bounds_emu"]
-    width = bounds["width"] / EMU_PER_PX
-    height = bounds["height"] / EMU_PER_PX
-    radius = hypot(width, height) / 2
-    cx = (bounds["x"] + bounds["width"] / 2) / EMU_PER_PX
-    cy = -(bounds["y"] + bounds["height"] / 2) / EMU_PER_PX
-    x, y = rectangle.to_local(cx, cy)
-    dx, dy = abs(x), abs(y)
-    if dx + radius <= rectangle.half_width + TOLERANCE and dy + radius <= rectangle.half_height + TOLERANCE:
+def ellipse_relation(ellipse: dict, rectangle: Rectangle) -> str:
+    """Exact inside/partial/outside, matching the Three.js analytic test."""
+    shape = Rectangle.from_object(ellipse)
+    rx, ry = shape.half_width, shape.half_height
+    if rx <= 0 or ry <= 0:
+        raise ValueError("Invalid ellipse semiaxes")
+    x, y = rectangle.to_local(shape.cx, shape.cy)
+    angle = shape.angle - rectangle.angle
+    c, s = cos(angle), sin(angle)
+    hw, hh = rectangle.half_width, rectangle.half_height
+    ex, ey = hypot(rx*c, ry*s), hypot(rx*s, ry*c)
+    if abs(x)+ex <= hw*(1+TOLERANCE) and abs(y)+ey <= hh*(1+TOLERANCE):
         return "inside"
-    nearest_dx = max(dx - rectangle.half_width, 0)
-    nearest_dy = max(dy - rectangle.half_height, 0)
-    # Tangency is an intersection, including external edge contact.
-    if hypot(nearest_dx, nearest_dy) > radius + TOLERANCE:
-        return "outside"
-    return "partial"
+    if abs(x) <= hw and abs(y) <= hh:
+        return "partial"
+    # Rotate and scale the rectangle into unit-circle space. Test the
+    # closest point on each edge; a contained center was handled above.
+    corners = [((c*(px-x)+s*(py-y))/rx, (-s*(px-x)+c*(py-y))/ry)
+               for px, py in ((-hw,-hh),(hw,-hh),(hw,hh),(-hw,hh))]
+    for i, (ax, ay) in enumerate(corners):
+        bx, by = corners[(i+1) % 4]
+        dx, dy = bx-ax, by-ay
+        length2 = dx*dx+dy*dy
+        t = max(0, min(1, -(ax*dx+ay*dy)/length2)) if length2 > 0 else 0
+        if hypot(ax+t*dx, ay+t*dy) <= 1+TOLERANCE:
+            return "partial"
+    return "outside"
 
 
 def intersecting_rectangles(objects: list[dict], circle: dict) -> list[dict]:
     """Shared selection for validation and catalog, including tangency."""
     return [obj for obj in objects
             if obj.get("type") == "shape" and obj.get("shape_kind") == "rectangle"
-            and circle_relation(circle, Rectangle.from_object(obj)) != "outside"]
+            and ellipse_relation(circle, Rectangle.from_object(obj)) != "outside"]
 
 
 def validate_sheet_collisions(sheet: dict, error_type=ValueError) -> None:
-    """Refuse overlapping rectangles or circles meeting multiple rectangles."""
+    """Refuse overlapping rectangles or ellipses meeting multiple rectangles."""
     shapes = sheet["objects"]
     rectangles = [
         Rectangle.from_object(obj) for obj in shapes
@@ -108,7 +117,7 @@ def validate_sheet_collisions(sheet: dict, error_type=ValueError) -> None:
                    for obj in intersecting_rectangles(shapes, circle)]
         if len(matches) >= 2:
             raise error_type(
-                f"Sheet '{sheet['sheet']}': reconstructed circle "
+                f"Sheet '{sheet['sheet']}': ellipse "
                 f"'{circle.get('text') or circle.get('name') or '椭圆'}' "
                 f"intersects {len(matches)} rectangles ({', '.join(matches)})"
             )

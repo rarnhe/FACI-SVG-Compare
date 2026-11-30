@@ -50,26 +50,26 @@ class TestCadValidation(unittest.TestCase):
     def test_whole_circle_inside_gets_inside_relation(self):
         a=geom.Rectangle.from_object(shape("rectangle",0,0,100,80,"A"))
         c=shape("ellipse",30,20,10,10,"circle")
-        self.assertEqual(geom.circle_relation(c,a),"inside")
+        self.assertEqual(geom.ellipse_relation(c,a),"inside")
 
     def test_circle_center_inside_but_boundary_crosses_is_partial(self):
         a=geom.Rectangle.from_object(shape("rectangle",0,0,100,80,"A"))
         c=shape("ellipse",90,20,16,16,"circle")
-        self.assertEqual(geom.circle_relation(c,a),"partial")
+        self.assertEqual(geom.ellipse_relation(c,a),"partial")
 
     def test_circle_center_outside_but_boundary_crosses_is_partial(self):
         a=geom.Rectangle.from_object(shape("rectangle",0,0,100,80,"A"))
         c=shape("ellipse",-14,30,20,20,"circle")
-        self.assertEqual(geom.circle_relation(c,a),"partial")
+        self.assertEqual(geom.ellipse_relation(c,a),"partial")
 
     def test_circle_wholly_outside(self):
         a=geom.Rectangle.from_object(shape("rectangle",0,0,100,80,"A"))
         c=shape("ellipse",120,20,10,10,"circle")
-        self.assertEqual(geom.circle_relation(c,a),"outside")
+        self.assertEqual(geom.ellipse_relation(c,a),"outside")
 
     def test_rotation_is_respected_for_circle_contact(self):
         a=geom.Rectangle.from_object(shape("rectangle",0,0,80,40,"A",rotation=45))
-        self.assertEqual(geom.circle_relation(shape("ellipse",36,25,4,4,"c"),a),"inside")
+        self.assertEqual(geom.ellipse_relation(shape("ellipse",36,25,4,4,"c"),a),"inside")
 
     def test_one_circle_intersecting_two_separated_rectangles_fails(self):
         a=shape("rectangle",0,0,100,80,"Left")
@@ -82,3 +82,20 @@ class TestCadValidation(unittest.TestCase):
         a=shape("rectangle",0,0,100,80,"A")
         geom.validate_sheet_collisions(sheet(a,title="Fab"))
         geom.validate_sheet_collisions(sheet(a,title="Subfab"))
+
+    def test_saved_ellipse_extents_rotation_corner_and_containment(self):
+        a=geom.Rectangle.from_object(shape("rectangle",0,0,100,80,"A"))
+        for x,y,w,h,angle,expected in [
+            (0,0,60,60,0,"inside"),
+            (-21,35,20,10,0,"outside"),
+            (-20,35,20,10,0,"partial"),
+            (-15,35,20,10,0,"partial"),
+            (-15,35,20,10,90,"partial"),
+            (-16,35,20,10,90,"outside"),
+            (-10,-10,10,10,0,"outside"),
+            (-8,-8,10,10,0,"partial"),
+            (40,35,20,10,45,"inside"),
+            (-100,-100,300,280,30,"partial"),
+        ]:
+            with self.subTest(x=x,y=y,w=w,h=h,angle=angle):
+                self.assertEqual(geom.ellipse_relation(shape("ellipse",x,y,w,h,"E",angle),a),expected)

@@ -173,7 +173,7 @@ class TestStaticFrontend(unittest.TestCase):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         strategies={
             "textbox": ("const fillColor=colorValue(colors.fill", "new THREE.PlaneGeometry(w,h)"),
-            "ellipse": ("kind==='ellipse'", "new THREE.CircleGeometry(radius,72)"),
+            "ellipse": ("kind==='ellipse'", "new THREE.CircleGeometry(1,72)"),
             "rectangle": ("kind==='rectangle'", "new THREE.BoxGeometry(w,h,depth)"),
         }
         for shape, snippets in strategies.items():
@@ -197,7 +197,7 @@ class TestStaticFrontend(unittest.TestCase):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         self.assertIn("rectangleHeight(item.alt_text,w,h)",viewer)
         self.assertIn("ellipseElevation(item,x=>toWorldRect(x,layer),rectangles)",viewer)
-        self.assertIn("circleRectangleRelation",helper if False else
+        self.assertIn("ellipseRectangleRelation",helper if False else
                       (STATIC_DIR/"cad_geometry.mjs").read_text(encoding="utf-8"))
         self.assertIn("const rectangles=rectangleSpecs(layer.objects,obj=>toWorldRect(obj,layer))",viewer)
         self.assertIn("depth>0",viewer)
@@ -318,6 +318,8 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("persistSvgStyle",viewer)
         self.assertNotIn("method:'POST'",viewer)
+        self.assertNotIn("write_ellipse_dates",server)
+        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
         self.assertIn("EllipseSvgCatalogHandler",server)
 

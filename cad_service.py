@@ -1,6 +1,6 @@
-"""Read-only data for the linked Fab/Subfab CAD viewer.
+"""Geometry and embedded media for the linked Fab/Subfab CAD viewer.
 
-No XLSX is ever modified. Media is extracted on request from the workbook,
+Media is extracted on request from the workbook,
 rather than embedding large base64 images into a Bokeh/JSON document.
 """
 from __future__ import annotations

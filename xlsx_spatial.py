@@ -484,6 +484,11 @@ def ellipse_time_descriptions(alt_text: dict[str, str]) -> dict[str, str]:
     return result
 
 
+def workbook_signature(path: Path) -> tuple:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def shape_text(node: ET.Element) -> str:
     """Read visible shape text, preserving separate DrawingML paragraphs."""
     tx_body = first_child(node, "txBody")

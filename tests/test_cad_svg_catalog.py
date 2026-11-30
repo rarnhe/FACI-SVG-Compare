@@ -208,10 +208,15 @@ class TestSvgCatalog(unittest.TestCase):
 
     def test_external_tangent_and_rotated_partial_choose_rectangle(self):
         objects=sample_objects()
-        tangent=object_at("ellipse","Tangent",502,146,6,8)
-        separated=object_at("ellipse","Separated",502.01,146,6,8)
+        tangent=object_at("ellipse","Tangent",500,146,6,8)
+        separated=object_at("ellipse","Separated",500.01,146,6,8)
         self.assertIs(catalog.enclosing_rectangle(objects,tangent),objects[1])
         self.assertIsNone(catalog.enclosing_rectangle(objects,separated))
+        # The old diagonal circle wrongly associated this narrow ellipse.
+        false_hit=object_at("ellipse","Narrow",501,140,4,30)
+        self.assertIsNone(catalog.enclosing_rectangle(objects,false_hit))
+        false_hit["rotation_degrees"]=90
+        self.assertIs(catalog.enclosing_rectangle(objects,false_hit),objects[1])
         rotated=object_at("rectangle","Rotated",100,100,80,40)
         rotated["rotation_degrees"]=45
         # Near the center of the rotated right edge (140+28.28,120+28.28).

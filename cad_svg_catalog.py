@@ -12,9 +12,9 @@ import re
 from urllib.parse import quote
 
 if __package__:
-    from .cad_validation import Rectangle, circle_relation, intersecting_rectangles
+    from .cad_validation import Rectangle, ellipse_relation, intersecting_rectangles
 else:
-    from cad_validation import Rectangle, circle_relation, intersecting_rectangles
+    from cad_validation import Rectangle, ellipse_relation, intersecting_rectangles
 
 TIMESTAMP = re.compile(r"_(\d{14})_")
 CSV_TIMESTAMP = re.compile(r"(?<![0-9])[0-9]{14}(?![0-9])")
@@ -83,13 +83,13 @@ def svg_directory(asset_dir: Path, name: str) -> Path | None:
 
 
 def enclosing_textbox(objects: list[dict], ellipse: dict) -> dict | None:
-    """Smallest textbox fully containing the reconstructed circle."""
+    """Smallest textbox fully containing the ellipse."""
     found = []
     for obj in objects:
         if obj.get("type") != "shape" or obj.get("shape_kind") != "textbox":
             continue
         box = Rectangle.from_object(obj)
-        if circle_relation(ellipse, box) == "inside":
+        if ellipse_relation(ellipse, box) == "inside":
             found.append(obj)
     return min(found, key=lambda o: o["bounds_emu"]["width"] * o["bounds_emu"]["height"],
                default=None)

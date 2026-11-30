@@ -170,10 +170,13 @@ test('Chromium renders every CAD outline and scales octave points around their c
     assert.ok(Math.abs(reduced.userCadZoom/prior.userCadZoom-1/1.1)<1e-9);
     await wheel('#subfab-stage canvas',{deltaY:-12000});
     assert.ok(Math.abs((await state()).userCadZoom-prior.userCadZoom)<1e-9);
-    await cdp.send('Emulation.clearDeviceMetricsOverride');
-    // Restore the original explicit viewport too: clearing CDP overrides
-    // can expose the browser window's default viewport instead of 1400x950.
-    await page.setViewportSize({width:1400,height:950});
+    // Restore the original metrics using the same CDP session. Clearing
+    // the override can expose the native headless window (e.g. 780x493),
+    // and Playwright may skip reapplying an unchanged cached viewport.
+    // Keep the explicit original metrics until the browser is closed.
+    await cdp.send('Emulation.setDeviceMetricsOverride',{
+      width:1400,height:950,deviceScaleFactor:1,mobile:false
+    });
     const restored=await settledState();
     // Compare snapshots only after the original layout is truly restored.
     // CSS zoom may leave fractional layout rounding across platforms; check
@@ -306,8 +309,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         {...shape('Rotated','rectangle',100,35,80,30,''),rotation_degrees:32},
         shape('Cube','rectangle',30,110,70,50,'z=0.5x'),
         shape('Inside','ellipse',55,125,12,12,''),
-        shape('Partial','ellipse',94,125,12,12,''),
-        shape('Outside','ellipse',220,125,12,12,''),
+        {...shape('Partial','ellipse',94,125,12,8,''),rotation_degrees:30},
+        {...shape('Outside','ellipse',220,125,18,8,''),rotation_degrees:45},
       ],
     }))};
   const fixture=await startXlsxGeometryFixture();
@@ -336,10 +339,22 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       await page.route(url,route=>route.fulfill({status:200,contentType:'image/png',body:bytes}));
     }
     await page.goto(fixture.base+'/viewer/index.html');
-    await page.waitForFunction(async()=>{
-      const {layers}=await import('/viewer/cad_viewer.js');
-      return layers.length===2 && layers.every(l=>l.clickable.length===6 && l.hoverable.length===7);
-    },null,{timeout:25000});
+    const waitForWorkbookScene=async()=>{
+      const deadline=Date.now()+25000;
+      do {
+        const ready=await page.evaluate(async()=>{
+          const {layers}=await import('/viewer/cad_viewer.js');
+          return layers.length===2 && layers.every(l=>l.clickable.length===6 && l.hoverable.length===7 &&
+            l.scene.children.some(g=>g.renderOrder===0 && g.children.some(m=>m.material?.map?.image?.width)));
+        });
+        if(ready) return;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      } while(Date.now()<deadline);
+      assert.fail('Workbook raster and shapes did not initialize');
+    };
+    await waitForWorkbookScene();
+    let workbookNavigations=0;
+    page.on('framenavigated',frame=>{if(frame===page.mainFrame()) workbookNavigations++;});
     const measured=await page.evaluate(async()=>{
       const {layers}=await import('/viewer/cad_viewer.js');
       const THREE=await import('three');
@@ -357,14 +372,18 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         };
         const shapes=layer.hoverable.map(mesh=>{
           const item=mesh.userData.cadObject;
-          const {width,height,depth,radius}=mesh.geometry.parameters;
+          const {width,height,depth}=mesh.geometry.parameters;
+          mesh.geometry.computeBoundingBox();
+          const localSize=mesh.geometry.boundingBox.getSize(new THREE.Vector3()).toArray();
+          const ellipseAxes=item.shape_kind==='ellipse'?
+            [[localSize[0]/2,0,0],[0,localSize[1]/2,0]].map(p=>mesh.localToWorld(new THREE.Vector3(...p)).toArray()):null;
           const center=mesh.getWorldPosition(new THREE.Vector3());
           const text=mesh.parent.children.find(m=>m.userData.isTextboxText);
           const corners=width&&height?[
             [-width/2,height/2],[width/2,height/2],
             [width/2,-height/2],[-width/2,-height/2],
           ].map(([x,y])=>mesh.localToWorld(new THREE.Vector3(x,y,0))):[];
-          return {name:item.name,source:item.geometry_source,verticalSource:item.vertical_geometry?.source,calibration:item.vertical_geometry?.calibration_factor,width,height,depth,radius,center:center.toArray(),
+          return {name:item.name,source:item.geometry_source,verticalSource:item.vertical_geometry?.source,calibration:item.vertical_geometry?.calibration_factor,width,height,depth,localSize,ellipseAxes,center:center.toArray(),
             fill:'#'+mesh.material.color.getHexString(),opacity:mesh.material.opacity,
             corners:corners.map(p=>p.toArray()),
             screen:corners.map(p=>project(p,viewport.x,viewport.y)),
@@ -404,7 +423,15 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         assert.equal(actual.fill,'#e8d7ac',actual.name);
         near(actual.opacity,actual.name==='Cube'?0.93:actual.name==='Label'?1:0.68,actual.name+' original opacity');
         if(item.shape_kind==='ellipse'){
-          near(actual.radius,Math.hypot(width,height)*s/2,actual.name+' circle radius');
+          // Test actual vertex bounds, not CircleGeometry's constructor
+          // parameters (unit disk). Verify rotated major/minor endpoints too.
+          near(actual.localSize[0],width*s,actual.name+' ellipse width');
+          near(actual.localSize[1],height*s,actual.name+' ellipse height');
+          const angle=-item.rotation_degrees*Math.PI/180;
+          near(actual.ellipseAxes[0][0],cx+width*s/2*Math.cos(angle),actual.name+' major X');
+          near(actual.ellipseAxes[0][1],cy+width*s/2*Math.sin(angle),actual.name+' major Y');
+          near(actual.ellipseAxes[1][0],cx-height*s/2*Math.sin(angle),actual.name+' minor X');
+          near(actual.ellipseAxes[1][1],cy+height*s/2*Math.cos(angle),actual.name+' minor Y');
           const z={Inside:35,Partial:17.5,Outside:0}[actual.name]*s+1.5;
           near(actual.center[2],z,actual.name+' elevation');
           continue;
@@ -494,8 +521,21 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     }
     await choose(0,'Inside',['20260704101627','20260706101627'],'20260704101627','X','BODYv2_Sheet1_R_Cube_+X_2026/07/04_10:16:27',1);
     await choose(0,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet1_R_Cube_+Z_2026/07/06_10:16:27',2);
+    // Catalog is entirely read-only. A missing B row produces no
+    // description panel; obsolete B rows are preserved on disk.
+    const beforeSync=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    const outsideIndex=beforeSync.layers[0].objects.findIndex(o=>o.name==='Outside');
+    const route=fixture.base+'/viewer/cad-svg-catalog/0/'+outsideIndex;
+    const beforeDisk=await (await page.request.get(fixture.base+'/test-workbook-disk')).json();
+    const catalog=await page.request.get(route);
+    assert.equal(catalog.status(),200);
+    assert.deepEqual((await catalog.json()).time_descriptions,{});
+    assert.equal((await page.request.post(route)).status(),405);
     await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
     await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet2_R_Cube_+Z_2026/07/06_10:16:27',4);
+    const unchanged=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    assert.match(unchanged.layers[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
+    assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     for(const [label,date,axis] of [['R_Cube','20260704101627','X'],['R_Cube','20260706101627','Z'],['BODYv2','20260705101627','Y']])
       for(const suffix of ['PSD','1-3-Octave'])
         assert.ok(fetched.includes('/viewer/assets/BODYv2/'+label+'_'+date+'_+'+axis+'_'+suffix+'.svg'));
@@ -622,6 +662,125 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(await page.locator('#octave-overlays img').count(),3);
     await page.keyboard.press('Escape');
     assert.equal(await stage.locator('.cad-axis-description').isVisible(),false);
+    // Read-only SVG browsing must not reload the browser or erase
+    // its selected overlays. Wait through an actual completed status poll.
+    await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
+    assert.equal(workbookNavigations,0,'read-only browsing must not reload the page');
+    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
+    const editUrl=fixture.base+'/test-workbook-edit';
+    const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    const beforeView=await page.evaluate(async()=>{
+      const {layers,userCadZoom}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0];
+      layer.controls.target.x+=23;
+      layer.controls.target.y-=17;
+      layer.camera.position.x+=23;
+      layer.camera.position.y-=17;
+      layer.camera.zoom*=1.35;
+      layer.camera.updateProjectionMatrix();
+      layer.controls.update();
+      const overlays=[...document.querySelectorAll('#psd-overlays img,#octave-overlays img')];
+      return {
+        zoom:layer.camera.zoom,userCadZoom,
+        position:layer.camera.position.toArray(),
+        target:layer.controls.target.toArray(),
+        quaternion:layer.camera.quaternion.toArray(),
+        psd:[...document.querySelectorAll('#psd-overlays img')].map(el=>el.src),
+        octave:[...document.querySelectorAll('#octave-overlays img')].map(el=>el.src),
+        legend:[...document.querySelectorAll('.reference-log-line')].map(el=>el.textContent),
+        split:getComputedStyle(document.getElementById('reference-frames')).gridTemplateRows,
+        paneWidth:document.getElementById('reference-pane').getBoundingClientRect().width,
+        leftSvgWidth:document.getElementById('psd-reference').style.width,
+        overlayCount:overlays.length,
+      };
+    });
+    const waitForIncremental=async predicate=>{
+      const deadline=Date.now()+15000;
+      while(Date.now()<deadline) {
+        // page.evaluate runs in the viewer's main world; waitForFunction uses
+        // an isolated utility world and would import a second module instance.
+        if(await page.evaluate(predicate)) {
+          assert.equal(workbookNavigations,0,'XLSX changes must not navigate/reload the page');
+          return;
+        }
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.fail('Incremental XLSX update was not applied before timeout');
+    };
+    await page.evaluate(()=>{window.__incrementalUpdateObserved=false;});
+    await page.request.post(editUrl+'?action=rename');
+    await waitForIncremental(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].objects.some(o=>o.name==='OutsideUpdated');
+    });
+    const updated=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    assert.equal(updated.generation,oldManifest.generation+1);
+    assert.equal(updated.content_revision,oldManifest.content_revision+1);
+    const afterGeometry=await page.evaluate(async()=>{
+      const {layers,userCadZoom}=await import('/viewer/cad_viewer.js');
+      const layer=layers[0],item=layer.objects.find(o=>o.name==='OutsideUpdated');
+      const mesh=layer.hoverable.find(candidate=>candidate.userData.cadObject?.name==='OutsideUpdated');
+      return {zoom:layer.camera.zoom,userCadZoom,position:layer.camera.position.toArray(),
+        target:layer.controls.target.toArray(),quaternion:layer.camera.quaternion.toArray(),
+        objectFound:!!item,objectNames:layer.objects.map(o=>o.name),
+        meshFound:!!mesh,x:item?.bounds_emu?.x??null,clickable:layer.clickable.length,hoverable:layer.hoverable.length,
+        psd:[...document.querySelectorAll('#psd-overlays img')].map(el=>el.src),
+        octave:[...document.querySelectorAll('#octave-overlays img')].map(el=>el.src),
+        legend:[...document.querySelectorAll('.reference-log-line')].map(el=>el.textContent),
+        split:getComputedStyle(document.getElementById('reference-frames')).gridTemplateRows,
+        paneWidth:document.getElementById('reference-pane').getBoundingClientRect().width,
+        leftSvgWidth:document.getElementById('psd-reference').style.width};
+    });
+    assert.ok(Math.abs(afterGeometry.zoom-beforeView.zoom)<1e-10,'CAD zoom preserved');
+    assert.deepEqual(afterGeometry.position,beforeView.position,'CAD camera position preserved');
+    assert.deepEqual(afterGeometry.target,beforeView.target,'CAD pan target preserved');
+    assert.deepEqual(afterGeometry.quaternion,beforeView.quaternion,'CAD rotation preserved');
+    assert.ok(afterGeometry.objectFound,JSON.stringify(afterGeometry.objectNames));
+    assert.ok(afterGeometry.meshFound,'updated XLSX shape must have a live WebGL picking mesh');
+    assert.equal(afterGeometry.x,updated.layers[0].objects.find(o=>o.name==='OutsideUpdated').bounds_emu.x);
+    assert.notEqual(afterGeometry.x,oldManifest.layers[0].objects[outsideIndex].bounds_emu.x,
+      'geometry edit must update the live shape position');
+    assert.equal(afterGeometry.clickable,6);
+    assert.equal(afterGeometry.hoverable,7);
+    assert.deepEqual(afterGeometry.psd,beforeView.psd,'PSD overlays and colored curves preserved');
+    assert.deepEqual(afterGeometry.octave,beforeView.octave,'octave overlays and curves preserved');
+    assert.deepEqual(afterGeometry.legend,beforeView.legend,'legend selections preserved');
+    assert.equal(afterGeometry.split,beforeView.split,'right pane split preserved');
+    assert.equal(afterGeometry.paneWidth,beforeView.paneWidth,'reference pane width preserved');
+    assert.equal(afterGeometry.leftSvgWidth,beforeView.leftSvgWidth,'left SVG zoom preserved');
+
+    // A description-only XLSX edit is patched into the same live scene.
+    const meshBeforeNotes=await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      window.__meshBeforeNotes=layers[0].hoverable[0];
+      return layers[0].hoverable[0]!==undefined;
+    });
+    assert.equal(meshBeforeNotes,true);
+    await page.request.post(editUrl+'?action=notes');
+    await waitForIncremental(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].objects.some(o=>o.time_descriptions?.['20260704101627']==='外部更新的说明');
+    });
+    const noted=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    assert.equal(noted.generation,updated.generation);
+    assert.equal(noted.content_revision,updated.content_revision+1);
+    assert.equal(await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].hoverable[0]===window.__meshBeforeNotes;
+    }),true,'description-only updates do not rebuild the CAD scene');
+    assert.equal(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].camera.zoom),beforeView.zoom);
+    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    const beforeCorrupt=workbookNavigations;
+    await page.request.post(editUrl+'?action=corrupt');
+    await page.locator('#workbook-reload-warning').waitFor({state:'visible',timeout:10000});
+    assert.equal(workbookNavigations,beforeCorrupt);
+    const fallback=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
+    assert.equal(fallback.content_revision,noted.content_revision);
+    assert.deepEqual(fallback.layers,noted.layers);
+    await page.request.post(editUrl+'?action=restore');
+    await page.locator('#workbook-reload-warning').waitFor({state:'hidden',timeout:10000});
+    assert.equal(workbookNavigations,beforeCorrupt,'restoring identical content must not reload');
     assert.deepEqual(errors,[]);
   }finally{
     await browser?.close();
