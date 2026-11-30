@@ -699,9 +699,11 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const afterGeometry=await page.evaluate(async()=>{
       const {layers,userCadZoom}=await import('/viewer/cad_viewer.js');
       const layer=layers[0],item=layer.objects.find(o=>o.name==='OutsideUpdated');
+      const mesh=layer.hoverable.find(candidate=>candidate.userData.cadObject?.name==='OutsideUpdated');
       return {zoom:layer.camera.zoom,userCadZoom,position:layer.camera.position.toArray(),
         target:layer.controls.target.toArray(),quaternion:layer.camera.quaternion.toArray(),
-        x:item.bounds_emu.x,clickable:layer.clickable.length,hoverable:layer.hoverable.length,
+        objectFound:!!item,objectNames:layer.objects.map(o=>o.name),
+        meshFound:!!mesh,x:item?.bounds_emu?.x??null,clickable:layer.clickable.length,hoverable:layer.hoverable.length,
         psd:[...document.querySelectorAll('#psd-overlays img')].map(el=>el.src),
         octave:[...document.querySelectorAll('#octave-overlays img')].map(el=>el.src),
         legend:[...document.querySelectorAll('.reference-log-line')].map(el=>el.textContent),
@@ -713,6 +715,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(afterGeometry.position,beforeView.position,'CAD camera position preserved');
     assert.deepEqual(afterGeometry.target,beforeView.target,'CAD pan target preserved');
     assert.deepEqual(afterGeometry.quaternion,beforeView.quaternion,'CAD rotation preserved');
+    assert.ok(afterGeometry.objectFound,JSON.stringify(afterGeometry.objectNames));
+    assert.ok(afterGeometry.meshFound,'updated XLSX shape must have a live WebGL picking mesh');
     assert.equal(afterGeometry.x,updated.layers[0].objects.find(o=>o.name==='OutsideUpdated').bounds_emu.x);
     assert.notEqual(afterGeometry.x,oldManifest.layers[0].objects[outsideIndex].bounds_emu.x,
       'geometry edit must update the live shape position');
