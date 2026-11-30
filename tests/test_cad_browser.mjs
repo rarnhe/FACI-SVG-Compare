@@ -516,7 +516,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
           document.querySelectorAll('#psd-overlays img').length===count &&
           document.querySelectorAll('#octave-overlays img').length===count,{count});
       }
-      await page.waitForFunction(el=>el.getAttribute('aria-checked')==='true',await axisItem.elementHandle());
+      await page.waitForFunction(({el,checked})=>
+        el.getAttribute('aria-checked')===checked,
+        {el:await axisItem.elementHandle(),checked:String(!alreadySelected)});
       const expectedNote=name==='Inside'?'第一条说明':name==='Partial'?'局部测点':'';
       const panels=await stage.evaluate(el=>{
         const p=el.querySelector('.cad-submenu'),d=el.querySelector('.cad-axis-description');
