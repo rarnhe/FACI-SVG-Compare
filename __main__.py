@@ -5,6 +5,7 @@ Requires: pip install 'bokeh>=3.8,<4'
 """
 
 import errno
+import json
 from hashlib import sha256
 from datetime import datetime, timedelta
 from html import escape
@@ -24,6 +25,7 @@ from bokeh.models import ColumnDataSource, CustomJS, Div
 from bokeh.plotting import figure
 from bokeh.server.server import Server
 from tornado.web import RequestHandler, StaticFileHandler
+from urllib.parse import urlsplit
 
 # Both the -m package entry and direct "python __main__.py" remain supported.
 if __package__:
@@ -34,6 +36,7 @@ if __package__:
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
     from .cad_svg_catalog import build_ellipse_svg_catalog
+    from .scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 else:
     from xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
@@ -42,10 +45,12 @@ else:
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
     from cad_svg_catalog import build_ellipse_svg_catalog
+    from scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(__file__).resolve().parent
+SCENES_PATH = Path(os.environ.get("CAD_SCENES_PATH", STATIC_DIR / "assets" / "scenes.json")).resolve()
 IDENTITY_PATH = "/__onethree_identity__"
 # Keep the identity tied to the running source, not just the repository name.
 # A new invocation must not silently reuse a previous Python process serving old HTML.
@@ -59,6 +64,7 @@ BUILD_REVISION = sha256(
     + (STATIC_DIR / "cad_ui.mjs").read_bytes()
     + (STATIC_DIR / "cad_svg_catalog.py").read_bytes()
     + (STATIC_DIR / "cad_validation.py").read_bytes()
+    + (STATIC_DIR / "scene_store.py").read_bytes()
 ).hexdigest()[:12]
 APP_ID = f"OneThreeOctave-SVG-Compare:Bokeh-Three.js:{BUILD_REVISION}"
 
@@ -129,6 +135,62 @@ def reload_workbook_if_changed(state, asset_dir):
     state["generation"] = state.get("generation", 0) + int(changed)
     state["content_revision"] = state.get("content_revision", 0) + int(content_changed)
     return None
+
+
+class SceneStoreHandler(RequestHandler):
+    """Read and atomically append validated named CAD scenes."""
+
+    def initialize(self, path, asset_dir):
+        self.path = Path(path)
+        self.asset_dir = Path(asset_dir)
+
+    def set_default_headers(self):
+        self.set_header("Cache-Control", "no-store")
+        self.set_header("X-Content-Type-Options", "nosniff")
+
+    def get(self):
+        try:
+            store = load_scene_store(self.path, self.asset_dir)
+        except (SceneStoreError, OSError) as error:
+            self.set_status(500)
+            self.write({"error": str(error)})
+            return
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+        self.write({"filename": self.path.name, **store})
+
+    def post(self):
+        if len(self.request.body) > 2 * 1024 * 1024:
+            self.set_status(413)
+            self.write({"error": "场景请求超过 2 MiB 限制"})
+            return
+        content_type = self.request.headers.get("Content-Type", "")
+        if not content_type.lower().startswith("application/json"):
+            self.set_status(415)
+            self.write({"error": "场景保存仅接受 application/json"})
+            return
+        origin = self.request.headers.get("Origin")
+        if origin and urlsplit(origin).netloc.lower() != self.request.host.lower():
+            self.set_status(403)
+            self.write({"error": "拒绝跨来源场景写入"})
+            return
+        try:
+            payload = json.loads(self.request.body.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise SceneStoreError("请求必须是 JSON 对象")
+            store = save_scene(
+                self.path, self.asset_dir,
+                payload.get("revision"), payload.get("scene"),
+            )
+        except SceneStoreConflict as error:
+            self.set_status(409)
+            self.write({"error": str(error)})
+            return
+        except (SceneStoreError, UnicodeError, json.JSONDecodeError, OSError) as error:
+            self.set_status(400)
+            self.write({"error": str(error)})
+            return
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+        self.write({"filename": self.path.name, **store})
 
 
 class CadManifestHandler(RequestHandler):
@@ -394,6 +456,7 @@ def main():
                 (r"/__onethree_identity__", ApplicationIdentityHandler),
                 (r"/sw\.js", NoServiceWorkerHandler),
                 (r"/viewer/sw\.js", NoServiceWorkerHandler),
+                (r"/viewer/scenes\.json", SceneStoreHandler, {"path": SCENES_PATH, "asset_dir": STATIC_DIR / "assets"}),
                 (r"/viewer/cad-layout\.json", CadManifestHandler, {"state": cad_state}),
                 (r"/viewer/workbook-status\.json", WorkbookStatusHandler, {"state": cad_state}),
                 (r"/viewer/cad-image/([0-9]+)/([0-9]+)", CadImageHandler, {"state": cad_state}),
