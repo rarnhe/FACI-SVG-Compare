@@ -116,7 +116,9 @@ class TestStaticFrontend(unittest.TestCase):
 
     def test_operation_labels_are_plain_black_and_each_layer_has_own_breadcrumb(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("滚轮缩放·右键拖动平移·左键拖动旋转"),1)
+        self.assertEqual(html.count("鼠标操作提示"),1)
+        self.assertIn("width:max-content",html)
+        self.assertIn("flex:0 1 auto",html)
         for attr in ('id="fab-selected-info"', 'id="subfab-selected-info"',
                      'class="cad-operation"', 'class="cad-selection"'):
             self.assertIn(attr,html)
@@ -296,7 +298,7 @@ class TestStaticFrontend(unittest.TestCase):
                      "markSceneSelectionChanged()"):
             self.assertIn(item,viewer)
         self.assertIn("class SceneStoreHandler",server)
-        self.assertIn('workbook.with_suffix(".json")',server)
+        self.assertIn('resolved.with_suffix(".json")',server)
         self.assertNotIn("SCENES_PATH",server)
         self.assertIn("os.replace(temporary, path)",store)
         self.assertNotIn("VERSION =",store)
