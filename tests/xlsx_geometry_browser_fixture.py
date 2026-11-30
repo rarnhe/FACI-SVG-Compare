@@ -86,7 +86,9 @@ def main():
                     worksheet_xml='<sheetFormatPr defaultColWidth="50" defaultRowHeight="15"/>'
                                   '<cols><col min="1" max="5" hidden="1"/></cols>'
                                   '<sheetData><row r="1" hidden="1"/></sheetData>')
-        book=base/"geometry.xlsx"
+        assets=base/"assets"
+        assets.mkdir()
+        book=assets/"geometry.xlsx"
         # Replace fixture dummy raster with independently sized real PNGs.
         with ZipFile(raw) as src, ZipFile(book,"w") as dst:
             for name in src.namelist():
@@ -101,7 +103,7 @@ def main():
         sheets=spatial.parse_xlsx(book)
         spatial.validate_two_layer_workbook(sheets)
         # Use production catalog and static handlers with private fixture assets.
-        assets=base/"assets";folder=assets/"BODYv2";folder.mkdir(parents=True)
+        folder=assets/"BODYv2";folder.mkdir(parents=True)
         svg='<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180"><path id="curve" d="M10 60 L100 40 L200 90" stroke="#123456" stroke-width="2" fill="none"/><circle cx="100" cy="40" r="3" fill="#123456"/></svg>'
         for label,date,axis in [
             ("R_Cube","20260704101627","X"),("R_Cube","20260706101627","Z"),

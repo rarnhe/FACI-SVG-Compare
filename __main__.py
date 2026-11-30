@@ -30,7 +30,7 @@ if __package__:
     from .xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
         parse_xlsx, workbook_signature, write_ellipse_dates, ellipse_time_descriptions,
-        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook,
+        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook, select_assets_xlsx,
     )
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
@@ -39,7 +39,7 @@ else:
     from xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
         parse_xlsx, workbook_signature, write_ellipse_dates, ellipse_time_descriptions,
-        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook,
+        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook, select_assets_xlsx,
     )
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
@@ -141,94 +141,113 @@ class CadManifestHandler(RequestHandler):
         self.state = state
 
     def get(self):
+        self.respond()
+
+    def post(self):
+        # Only a local page initialization/refresh may flush queued writes.
+        if not is_local_sync_request(self.request):
+            self.send_error(403)
+            return
+        self.respond(flush=True)
+
+    def respond(self, flush=False):
         self.set_header("Cache-Control", "no-store")
-        warning = reload_workbook_if_changed(self.state, STATIC_DIR / "assets")
+        asset_dir = STATIC_DIR / "assets"
+        warning = reload_workbook_if_changed(self.state, asset_dir)
+        if flush and not warning:
+            flush_pending_sync(self.state, asset_dir)
         payload = dict(self.state["manifest"])
         payload["generation"] = self.state.get("generation", 0)
         payload["content_revision"] = self.state.get("content_revision", 0)
         if warning:
             payload["reload_warning"] = warning
-        payload["sync_warning"] = pending_sync_message(self.state)
         self.write(payload)
 
 
-def sync_ellipse_catalog(state, asset_dir, i, j):
-    """Synchronize a trusted selected ellipse and return its live catalog.
+def ellipse_identity(sheet, obj):
+    source = obj.get("_drawing_source", {})
+    return (sheet["sheet"], source.get("part"), source.get("id"), obj.get("name"))
 
-    Deferred jobs store only the index and geometry generation, never a stale
-    timestamp list. Every retry searches SVG files and reads the latest XLSX.
-    """
+
+def sync_ellipse_catalog(state, asset_dir, i, j):
+    """Read current SVG catalog and queue a trusted ellipse; no disk writes."""
     cached = state["sheets"]
     payload = build_ellipse_svg_catalog(asset_dir, cached, i, j)
-    path = state["workbook"]
     ellipse = cached[i]["objects"][j]
     notes = ellipse.get("time_descriptions", {})
     pending = state.setdefault("pending_sync", {})
-    key = (i, j)
-    if payload["search_complete"] and path is not None:
-        signature = workbook_signature(path)
-        fresh = parse_xlsx(path)
-        if len(fresh) != len(cached) or any(
-            a["sheet"] != b["sheet"] or
-            [{k: v for k, v in o.items() if k not in {"alt_text", "time_descriptions"}}
-             for o in a["objects"]] !=
-            [{k: v for k, v in o.items() if k not in {"alt_text", "time_descriptions"}}
-             for o in b["objects"]]
-            for a, b in zip(fresh, cached)
-        ):
-            raise ValueError("工作簿几何数据已改变，请刷新网页后重试")
-        current = fresh[i]["objects"][j]
-        notes = ellipse_time_descriptions(current["alt_text"])
-        try:
-            after = write_ellipse_dates(path, current, payload["dates"], signature)
-        except PermissionError:
-            pending[key] = state.get("generation", 0)
-            payload["sync_status"] = "deferred"
-            payload["sync_message"] = "XLSX 暂不可写，关闭 Excel 后将自动补写时间行"
-        else:
-            pending.pop(key, None)
-            payload["sync_status"] = "saved" if after != current["alt_text"] else "unchanged"
-            notes = ellipse_time_descriptions(after)
-            ellipse["alt_text"] = after
-            ellipse["time_descriptions"] = notes
-            public = state["manifest"]["layers"][i]["objects"][j]
-            public["alt_text"] = after
-            public["time_descriptions"] = notes
+    identity = ellipse_identity(cached[i], ellipse)
+    if payload["search_complete"] and state["workbook"] is not None and identity[1] and identity[2]:
+        pending[identity] = state["workbook"]
+        payload["sync_status"] = "queued"
     else:
-        # An unavailable SVG directory is never authority for deletion.
-        pending.pop(key, None)
-    payload.setdefault("sync_status", "not_applicable")
+        pending.pop(identity, None)
+        payload["sync_status"] = "not_applicable"
     payload["time_descriptions"] = {
         date: notes.get(date) or MISSING_TEST_DESCRIPTION for date in payload["dates"]
     }
     return payload
 
 
-def pending_sync_message(state):
-    count = len(state.get("pending_sync", {}))
-    return (f"XLSX 暂不可写：{count} 个椭圆的时间行等待写回，关闭 Excel 后自动重试"
-            if count else state.get("sync_retry_warning"))
+def flush_pending_sync(state, asset_dir):
+    """Flush once per refresh, silently retaining failed writes for next refresh.
 
-
-def retry_pending_sync(state, asset_dir):
-    """Retry previously authorized selections only; never trust stale indices."""
-    warning = reload_workbook_if_changed(state, asset_dir)
-    if warning:
-        return warning
+    Resolve the original shape by sheet, drawing part, id and name rather
+    than reusing a stale index. Only the original unique assets workbook
+    may be written. Re-search SVGs and read current notes before writing.
+    """
     pending = state.get("pending_sync", {})
-    state.pop("sync_retry_warning", None)
-    for (i, j), generation in list(pending.items()):
-        if generation != state.get("generation", 0):
-            pending.pop((i, j), None)
-            state["sync_retry_warning"] = "工作簿几何已改变，请重新点击相应椭圆同步时间行"
+    if not pending:
+        return
+    try:
+        path = select_assets_xlsx(asset_dir)
+        if path is None or path != state["workbook"]:
+            return
+    except (OSError, SpatialXlsxError):
+        return
+    for identity, original_path in list(pending.items()):
+        if original_path != path:
             continue
         try:
-            sync_ellipse_catalog(state, asset_dir, i, j)
+            signature = workbook_signature(path)
+            fresh = parse_xlsx(path)
+            # A concurrent external change must be reloaded, not applied to
+            # stale geometry. Leave its jobs queued for a later refresh.
+            if signature != state.get("signature"):
+                if reload_workbook_if_changed(state, asset_dir):
+                    return
+                signature = workbook_signature(path)
+                fresh = parse_xlsx(path)
+                if signature != state.get("signature"):
+                    return
+            matches = [(i, j, obj) for i, sheet in enumerate(fresh)
+                       for j, obj in enumerate(sheet["objects"])
+                       if obj.get("shape_kind") == "ellipse" and ellipse_identity(sheet, obj) == identity]
+            if len(matches) != 1:
+                # Deleted or renamed shape: do not guess a replacement.
+                pending.pop(identity, None)
+                continue
+            i, j, current = matches[0]
+            payload = build_ellipse_svg_catalog(asset_dir, fresh, i, j)
+            if not payload["search_complete"]:
+                continue
+            after = write_ellipse_dates(path, current, payload["dates"], signature)
+            notes = ellipse_time_descriptions(after)
+            cached = state["sheets"][i]["objects"][j]
+            cached["alt_text"] = after
+            cached["time_descriptions"] = notes
+            public = state["manifest"]["layers"][i]["objects"][j]
+            public["alt_text"] = after
+            public["time_descriptions"] = notes
+            pending.pop(identity, None)
+            # Revalidate the complete cache/signature before the next job;
+            # the application-owned note change must not cause auto-refresh.
+            if reload_workbook_if_changed(state, asset_dir):
+                return
         except (OSError, ValueError, SpatialXlsxError, KeyError, IndexError):
-            # Retain the request on a transient file/scan error. Do not
-            # acknowledge a successful write before it has happened.
-            state["sync_retry_warning"] = "XLSX 时间行尚未写回，将自动重试"
-    return None
+            # No warnings in the UI, no timer-based writes. Next refresh
+            # retries from the current workbook, preserving user edits.
+            continue
 
 
 def is_local_sync_request(request):
@@ -247,22 +266,7 @@ class WorkbookStatusHandler(RequestHandler):
         self.set_header("Cache-Control", "no-store")
         warning = reload_workbook_if_changed(self.state, STATIC_DIR / "assets")
         self.write({"content_revision": self.state.get("content_revision", 0),
-                    "reload_warning": warning,
-                    "pending_sync": len(self.state.get("pending_sync", {})),
-                    "sync_warning": pending_sync_message(self.state)})
-
-    def post(self):
-        # GET is read-only. Retrying disk writes requires the same local
-        # same-origin authorization as the original ellipse click.
-        if not is_local_sync_request(self.request):
-            self.send_error(403)
-            return
-        self.set_header("Cache-Control", "no-store")
-        warning = retry_pending_sync(self.state, STATIC_DIR / "assets")
-        self.write({"content_revision": self.state.get("content_revision", 0),
-                    "reload_warning": warning,
-                    "pending_sync": len(self.state.get("pending_sync", {})),
-                    "sync_warning": pending_sync_message(self.state)})
+                    "reload_warning": warning})
 
 
 class EllipseSvgCatalogHandler(RequestHandler):

@@ -54,3 +54,20 @@ class TestWorkbookReload(unittest.TestCase):
                 self.assertIsNone(app.reload_workbook_if_changed(state,path.parent))
                 self.assertEqual(state["content_revision"],1)
                 self.assertEqual(state["generation"],0)
+
+    def test_flush_refuses_other_or_ambiguous_workbooks(self):
+        with TemporaryDirectory() as directory:
+            assets=Path(directory)
+            original=assets/"original.xlsx"
+            original.write_bytes(b"original")
+            state={"workbook":original,"pending_sync":{("Fab","drawing","1","ellipse"):original}}
+            other=assets/"other.xlsx"
+            other.write_bytes(b"other")
+            with patch.object(app,"write_ellipse_dates") as write:
+                app.flush_pending_sync(state,assets)
+                write.assert_not_called()
+                original.unlink()
+                app.flush_pending_sync(state,assets)
+                write.assert_not_called()
+            self.assertEqual(other.read_bytes(),b"other")
+            self.assertEqual(len(state["pending_sync"]),1)

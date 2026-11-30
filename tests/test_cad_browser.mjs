@@ -518,41 +518,32 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const unchanged=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.match(unchanged.layers[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
     const lockUrl=fixture.base+'/test-workbook-lock';
-    assert.equal((await page.request.post(lockUrl+'?locked=1')).status(),200);
-    const deferred=await page.request.post(route,{headers:{Origin:fixture.base,'X-CAD-Sync':'1'}});
-    assert.equal(deferred.status(),200);
-    const deferredData=await deferred.json();
-    assert.equal(deferredData.sync_status,'deferred');
-    assert.equal(deferredData.time_descriptions['20260705101627'],'请注明详细测试场景');
-    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
-    const lockedManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
-    assert.equal(lockedManifest.layers[0].objects[outsideIndex].alt_text.description,
-      unchanged.layers[0].objects[outsideIndex].alt_text.description);
+    const manifestUrl=fixture.base+'/viewer/cad-layout.json';
+    const refreshHeaders={Origin:fixture.base,'X-CAD-Sync':'1'};
     const disk=async()=> (await (await page.request.get(fixture.base+'/test-workbook-disk')).json()).layers;
+    assert.equal((await page.request.post(lockUrl+'?locked=1')).status(),200);
+    const queued=await page.request.post(route,{headers:refreshHeaders});
+    assert.equal(queued.status(),200);
+    const queuedData=await queued.json();
+    assert.equal(queuedData.sync_status,'queued');
+    assert.equal(queuedData.time_descriptions['20260705101627'],'请注明详细测试场景');
+    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
+    assert.equal(await page.locator('#workbook-reload-warning').isVisible(),false);
+    assert.equal((await page.request.post(manifestUrl)).status(),403);
+    // A refresh while locked is silent and leaves the source untouched.
+    const lockedRefresh=await page.request.post(manifestUrl,{headers:refreshHeaders});
+    assert.equal(lockedRefresh.status(),200);
+    assert.equal((await lockedRefresh.json()).sync_warning,undefined);
     assert.match((await disk())[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
-    assert.ok(await page.locator('#workbook-reload-warning').isVisible());
     assert.equal((await page.request.post(lockUrl+'?locked=0')).status(),200);
-    // No second ellipse click: the existing automatic poll must persist
-    // the deferred missing date and remove obsolete text on the real disk.
-    const deadline=Date.now()+12000;
-    let persisted;
-    do {
-      persisted=(await disk())[0].objects[outsideIndex].alt_text.description;
-      if(persisted==='保留普通文字\n20260705101627-') break;
-      await new Promise(resolve=>setTimeout(resolve,100));
-    } while(Date.now()<deadline);
-    assert.equal(persisted,'保留普通文字\n20260705101627-');
-    await page.locator('#workbook-reload-warning').waitFor({state:'hidden',timeout:10000});
-    const saved=await page.request.post(route,{headers:{Origin:fixture.base,'X-CAD-Sync':'1'}});
-    assert.equal(saved.status(),200);
-    assert.equal((await saved.json()).sync_status,'unchanged');
-    const afterSync=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
-    assert.equal(afterSync.layers[0].objects[outsideIndex].alt_text.description,'保留普通文字\n20260705101627-');
-    const otherSheet=afterSync.layers[1].objects.find(o=>o.name==='Outside');
-    assert.match(otherSheet.alt_text.description,/20250101000000-过期/);
+    // Unlocked status polls must still never write anything.
+    await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
+    assert.match((await disk())[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
+    assert.equal((await page.request.post(fixture.base+'/viewer/workbook-status.json',{headers:refreshHeaders})).status(),405);
     await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet2_R_Cube_+Z_2026/07/06_10:16:27',4);
-    const partialDisk=(await disk())[1].objects.find(o=>o.name==='Partial');
-    assert.equal(partialDisk.alt_text.description,'20260706101627-局部测点\n20260704101627-');
+    assert.equal((await disk())[1].objects.find(o=>o.name==='Partial').alt_text.description,'20260706101627-局部测点');
+    const otherSheet=(await disk())[1].objects.find(o=>o.name==='Outside');
+    assert.match(otherSheet.alt_text.description,/20250101000000-过期/);
     for(const [label,date,axis] of [['R_Cube','20260704101627','X'],['R_Cube','20260706101627','Z'],['BODYv2','20260705101627','Y']])
       for(const suffix of ['PSD','1-3-Octave'])
         assert.ok(fetched.includes('/viewer/assets/BODYv2/'+label+'_'+date+'_+'+axis+'_'+suffix+'.svg'));
@@ -684,6 +675,12 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
     assert.equal(workbookNavigations,0,'internal timestamp writes must not reload the page');
     assert.equal(await page.locator('#psd-overlays img').count(),3);
+    // An actual browser refresh flushes the previously queued edits.
+    await page.reload();
+    await waitForWorkbookScene();
+    assert.equal((await disk())[0].objects[outsideIndex].alt_text.description,'保留普通文字\n20260705101627-');
+    assert.equal((await disk())[1].objects.find(o=>o.name==='Partial').alt_text.description,'20260706101627-局部测点\n20260704101627-');
+    assert.equal(await page.locator('#workbook-reload-warning').isVisible(),false);
     const editUrl=fixture.base+'/test-workbook-edit';
     const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     const autoReload=async action=>{

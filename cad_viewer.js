@@ -576,7 +576,7 @@ function showAxisSubmenu(layer,button,date,catalog) {
   pane.hidden=false;
   const note=catalog.time_descriptions?.[date]||'请注明详细测试场景';
   layer.menu.description.textContent=note;
-  layer.menu.description.title=catalog.sync_message||'';
+  layer.menu.description.title='';
   layer.menu.description.hidden=!note;
   refreshAxisChecks();
   positionAxisPanels(layer);
@@ -610,10 +610,6 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
     const catalog=await response.json();
     if(layer.menu.requestId!==id) return;
     menu.replaceChildren();
-    // Keep the compact date rows unchanged; show deferred writeback as a
-    // non-blocking tooltip rather than replacing the selectable menu.
-    menu.title=catalog.sync_message||'';
-    if(catalog.sync_status==='deferred') showWorkbookWarning(catalog.sync_message);
     if(!catalog.dates?.length) {
       const empty=document.createElement('div');
       empty.textContent='无可用测试结果';
@@ -1291,17 +1287,9 @@ function watchWorkbook(initialRevision) {
     try {
       const response=await fetch('./workbook-status.json',{cache:'no-store'});
       if(!response.ok) throw new Error('Workbook status HTTP '+response.status);
-      let status=await response.json();
+      const status=await response.json();
       if(stopped) return;
-      if(status.pending_sync && !status.reload_warning) {
-        const retry=await fetch('./workbook-status.json',{
-          method:'POST',headers:{'X-CAD-Sync':'1'},cache:'no-store'
-        });
-        if(!retry.ok) throw new Error('Workbook retry HTTP '+retry.status);
-        status=await retry.json();
-      }
-      if(stopped) return;
-      showWorkbookWarning(status.reload_warning||status.sync_warning);
+      showWorkbookWarning(status.reload_warning);
       if(!status.reload_warning && status.content_revision!==initialRevision) {
         stop();
         window.location.reload();
@@ -1318,11 +1306,20 @@ function watchWorkbook(initialRevision) {
 }
 async function initialize() {
   try {
+    // GET remains read-only. Only this page initialization (including
+    // manual/automatic refresh) authorizes the queued XLSX writeback.
     const response=await fetch('./cad-layout.json',{cache:'no-store'});
     if(!response.ok) throw new Error('CAD layout HTTP '+response.status);
-    const data=await response.json();
+    let data=await response.json();
+    if(Number.isInteger(data.content_revision)) {
+      const refreshed=await fetch('./cad-layout.json',{
+        method:'POST',headers:{'X-CAD-Sync':'1'},cache:'no-store'
+      });
+      if(!refreshed.ok) throw new Error('CAD refresh HTTP '+refreshed.status);
+      data=await refreshed.json();
+    }
     workbookGeneration=data.generation??0;
-    showWorkbookWarning(data.reload_warning||data.sync_warning);
+    showWorkbookWarning(data.reload_warning);
     workbookName=data.workbook || '';
     document.title=workbookName.replace(/\.xlsx$/i,'') || 'Fab / Subfab CAD';
 
