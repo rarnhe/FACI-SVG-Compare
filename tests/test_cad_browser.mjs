@@ -615,9 +615,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       layer.camera.position.set(42+620,-31+340,4+1380);
       layer.camera.up.set(0,1,0);
       layer.camera.lookAt(target);
-      layer.camera.zoom*=1.2;
-      layer.camera.updateProjectionMatrix();
-      layer.controls.update();
+      layer.renderer.domElement.dispatchEvent(new WheelEvent('wheel',{
+        bubbles:true,cancelable:true,deltaY:-80,
+      }));
     });
     const cameraState=async()=>page.evaluate(async()=>{
       const viewer=await import('/viewer/cad_viewer.js'),layer=viewer.layers[0];
