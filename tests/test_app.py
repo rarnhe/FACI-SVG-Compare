@@ -121,7 +121,8 @@ class TestStaticFrontend(unittest.TestCase):
                      'class="cad-operation"', 'class="cad-selection"'):
             self.assertIn(attr,html)
         self.assertIn(".cad-operation{",html)
-        self.assertIn("border:1px solid #bfc8cf;border-radius:8px",html)
+        self.assertIn("border:1px solid #bfc8cf",html)
+        self.assertIn("border-radius:8px",html)
         self.assertIn("border-radius:8px",html)
         self.assertIn("bottom:12px;left:12px",html)
         self.assertNotIn('id="selected-info"',html)

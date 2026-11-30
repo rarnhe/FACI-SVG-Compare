@@ -144,7 +144,11 @@ body.dragging-divider.vertical{cursor:row-resize}
 @media(max-width:750px){
  #layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,55%) minmax(0,45%)}
  #main-splitter{display:none}
- .cad-operation{top:6px;left:6px;right:59px;font-size:14px}
+ #cad-toolbar{top:6px;left:6px;right:59px;max-width:calc(100% - 72px)}
+ .scene-trigger{height:36px;font-size:14px}
+ .cad-operation{font-size:14px}
+ #scene-tree-window{left:6px;top:48px;max-height:calc(100% - 54px)}
+ #scene-save-trigger{top:6px;left:6px}
  .cad-selection{bottom:6px;left:6px;font-size:11px}
  #reset-view{top:6px;right:6px}
 }
