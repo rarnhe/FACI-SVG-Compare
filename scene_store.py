@@ -12,11 +12,9 @@ import tempfile
 import threading
 import uuid
 
-VERSION = 1
 MAX_STORE_BYTES = 4 * 1024 * 1024
 MAX_SCENES = 500
 MAX_OVERLAYS = 256
-MAX_CSV_FILES = 64
 MAX_NAME_LENGTH = 120
 MAX_LABEL_LENGTH = 1024
 MAX_KEY_LENGTH = 4096
@@ -45,7 +43,7 @@ def _now() -> str:
 
 
 def _empty_bytes() -> bytes:
-    return b'{\n  "version": 1,\n  "scenes": []\n}\n'
+    return b'{\n  "scenes": []\n}\n'
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -67,10 +65,11 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _read_document(path: Path) -> tuple[bytes, dict]:
-    if not path.exists():
-        _atomic_write(path, _empty_bytes())
+    """Read a sidecar without creating it; normalize legacy fields in memory."""
     try:
         raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = _empty_bytes()
     except OSError as error:
         raise SceneStoreError(f"无法读取场景文件：{error}") from error
     if len(raw) > MAX_STORE_BYTES:
@@ -79,12 +78,16 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
         document = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise SceneStoreError(f"场景 JSON 格式无效：{error}") from error
-    if not isinstance(document, dict) or document.get("version") != VERSION:
+    if not isinstance(document, dict):
+        raise SceneStoreError("场景 JSON 根节点必须是对象")
+    # Accept the previous application-level format once, but all subsequent
+    # writes migrate it to the workbook sidecar schema without version fields.
+    if "version" in document and document.get("version") != 1:
         raise SceneStoreError("不支持的场景文件版本")
     scenes = document.get("scenes")
     if not isinstance(scenes, list) or len(scenes) > MAX_SCENES:
         raise SceneStoreError("场景列表格式无效或数量超过限制")
-    names, ids = set(), set()
+    names, ids, normalized_scenes = set(), set(), []
     for scene in scenes:
         normalized = validate_scene(scene, Path("."), check_files=False, stored=True)
         name_key = normalized["name"].casefold()
@@ -92,8 +95,8 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
             raise SceneStoreError("场景文件包含重复名称或 ID")
         names.add(name_key)
         ids.add(normalized["id"])
-    return raw, document
-
+        normalized_scenes.append(normalized)
+    return raw, {"scenes": normalized_scenes}
 
 def _asset_relative(value: object, assets_dir: Path, suffix: str,
                     *, check_file: bool) -> str:
@@ -184,12 +187,6 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
     name = name.strip()
     if not name or len(name) > MAX_NAME_LENGTH or any(ord(c) < 32 for c in name):
         raise SceneStoreError("场景名称不能为空、不能含控制字符且最多 120 个字符")
-    workbook = value.get("workbook")
-    if workbook is not None and (
-        not isinstance(workbook, str) or len(workbook) > 255
-        or "/" in workbook or "\\" in workbook or any(ord(c) < 32 for c in workbook)
-    ):
-        raise SceneStoreError("工作簿标识无效")
     overlays = value.get("overlays", [])
     if not isinstance(overlays, list) or len(overlays) > MAX_OVERLAYS:
         raise SceneStoreError("SVG 选择列表格式无效或数量超过限制")
@@ -212,26 +209,13 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
         octave = _asset_relative(files.get("octave"), assets_dir, "_1-3-Octave.svg", check_file=check_files)
         if str(Path(psd).parent) != str(Path(octave).parent):
             raise SceneStoreError("PSD 与倍频程 SVG 必须位于同一目录")
-        csv_files = overlay.get("csvFiles", [])
-        if not isinstance(csv_files, list) or len(csv_files) > MAX_CSV_FILES:
-            raise SceneStoreError("CSV 文件列表格式无效")
-        normalized_csv = []
-        for item in csv_files:
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-                raise SceneStoreError("CSV 文件项格式无效")
-            path = _asset_relative(item.get("path"), assets_dir, ".csv", check_file=check_files)
-            if Path(path).name != item["name"] or Path(path).parent != Path(psd).parent:
-                raise SceneStoreError("CSV 文件名或目录与 SVG 资源不一致")
-            normalized_csv.append({"name": item["name"], "path": path})
         normalized_overlays.append({
             "key": key, "label": label,
             "files": {"psd": psd, "octave": octave},
-            "csvFiles": normalized_csv,
             "style": _style(overlay.get("style")),
         })
     result = {
         "name": name,
-        "workbook": workbook,
         "view": _view(value.get("view")),
         "overlays": normalized_overlays,
     }
@@ -254,7 +238,6 @@ def load_scene_store(path: Path, assets_dir: Path) -> dict:
     with _LOCK:
         raw, document = _read_document(path)
         return {
-            "version": VERSION,
             "revision": sha256(raw).hexdigest(),
             "scenes": document["scenes"],
         }
@@ -276,13 +259,12 @@ def save_scene(path: Path, assets_dir: Path, expected_revision: object,
             raise SceneAlreadyExists("同名场景已经存在，请更换名称")
         now = _now()
         scene.update({"id": str(uuid.uuid4()), "created_at": now, "updated_at": now})
-        updated = {"version": VERSION, "scenes": [*document["scenes"], scene]}
+        updated = {"scenes": [*document["scenes"], scene]}
         encoded = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(encoded) > MAX_STORE_BYTES:
             raise SceneStoreError("保存后场景文件将超过 4 MiB 限制")
         _atomic_write(path, encoded)
         return {
-            "version": VERSION,
             "revision": sha256(encoded).hexdigest(),
             "scenes": updated["scenes"],
         }

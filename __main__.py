@@ -50,7 +50,6 @@ else:
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(__file__).resolve().parent
-SCENES_PATH = Path(os.environ.get("CAD_SCENES_PATH", STATIC_DIR / "assets" / "scenes.json")).resolve()
 IDENTITY_PATH = "/__onethree_identity__"
 # Keep the identity tied to the running source, not just the repository name.
 # A new invocation must not silently reuse a previous Python process serving old HTML.
@@ -138,11 +137,23 @@ def reload_workbook_if_changed(state, asset_dir):
 
 
 class SceneStoreHandler(RequestHandler):
-    """Read and atomically append validated named CAD scenes."""
+    """Read and append scenes in the sidecar JSON belonging to the loaded XLSX."""
 
-    def initialize(self, path, asset_dir):
-        self.path = Path(path)
+    def initialize(self, state, asset_dir):
+        self.state = state
         self.asset_dir = Path(asset_dir)
+
+    def _scene_path(self) -> Path:
+        workbook = self.state.get("workbook")
+        if workbook is None:
+            raise SceneStoreConflict("当前没有已载入的 XLSX，无法读取或保存场景")
+        workbook = Path(workbook)
+        if workbook.suffix.lower() != ".xlsx" or workbook.is_symlink():
+            raise SceneStoreError("当前工作簿路径无效")
+        resolved = workbook.resolve()
+        if resolved.parent != self.asset_dir.resolve():
+            raise SceneStoreError("工作簿必须位于 assets 根目录")
+        return resolved.with_suffix(".json")
 
     def set_default_headers(self):
         self.set_header("Cache-Control", "no-store")
@@ -150,13 +161,18 @@ class SceneStoreHandler(RequestHandler):
 
     def get(self):
         try:
-            store = load_scene_store(self.path, self.asset_dir)
+            path = self._scene_path()
+            store = load_scene_store(path, self.asset_dir)
+        except SceneStoreConflict as error:
+            self.set_status(409)
+            self.write({"error": str(error)})
+            return
         except (SceneStoreError, OSError) as error:
             self.set_status(500)
             self.write({"error": str(error)})
             return
         self.set_header("Content-Type", "application/json; charset=utf-8")
-        self.write({"filename": self.path.name, **store})
+        self.write({"filename": path.name, **store})
 
     def post(self):
         if len(self.request.body) > 2 * 1024 * 1024:
@@ -174,11 +190,12 @@ class SceneStoreHandler(RequestHandler):
             self.write({"error": "拒绝跨来源场景写入"})
             return
         try:
+            path = self._scene_path()
             payload = json.loads(self.request.body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise SceneStoreError("请求必须是 JSON 对象")
             store = save_scene(
-                self.path, self.asset_dir,
+                path, self.asset_dir,
                 payload.get("revision"), payload.get("scene"),
             )
         except SceneStoreConflict as error:
@@ -190,8 +207,7 @@ class SceneStoreHandler(RequestHandler):
             self.write({"error": str(error)})
             return
         self.set_header("Content-Type", "application/json; charset=utf-8")
-        self.write({"filename": self.path.name, **store})
-
+        self.write({"filename": path.name, **store})
 
 class CadManifestHandler(RequestHandler):
     """Serve a read-only JSON manifest for two linked XLSX sheets."""
@@ -456,7 +472,7 @@ def main():
                 (r"/__onethree_identity__", ApplicationIdentityHandler),
                 (r"/sw\.js", NoServiceWorkerHandler),
                 (r"/viewer/sw\.js", NoServiceWorkerHandler),
-                (r"/viewer/scenes\.json", SceneStoreHandler, {"path": SCENES_PATH, "asset_dir": STATIC_DIR / "assets"}),
+                (r"/viewer/scenes\.json", SceneStoreHandler, {"state": cad_state, "asset_dir": STATIC_DIR / "assets"}),
                 (r"/viewer/cad-layout\.json", CadManifestHandler, {"state": cad_state}),
                 (r"/viewer/workbook-status\.json", WorkbookStatusHandler, {"state": cad_state}),
                 (r"/viewer/cad-image/([0-9]+)/([0-9]+)", CadImageHandler, {"state": cad_state}),

@@ -48,9 +48,9 @@ const overlayLoads = new Set();
 let colorCursor=0;
 let sceneStoreRevision=null;
 let sceneStoreScenes=[];
-let sceneStoreFilename='scenes.json';
 let activeSceneId=null;
 let sceneSaveBusy=false;
+let restoringSavedScene=false;
 let displayedSvgWidth = 0;
 let pageZoom=1;
 
@@ -958,6 +958,7 @@ async function switchReferencePair(pair,key,label,csvFiles=[],requestedStyle=nul
         blobUrl:preview.blobUrl};
     }
     overlaySelections.set(key,entry);
+    markSceneSelectionChanged();
     document.getElementById('psd-overlays').append(entry.psd.element);
     document.getElementById('octave-overlays').append(entry.octave.element);
     appendReferenceHistory(key,label,entry);
@@ -1005,6 +1006,7 @@ function removeReferenceOverlay(key) {
   entry.octave.element.remove();
   entry.legend.remove();
   overlaySelections.delete(key);
+  markSceneSelectionChanged();
   refreshAxisChecks();
   releaseColoredPair(entry);
   legendMenu.hidden=true;
@@ -1236,14 +1238,20 @@ async function refreshSceneStore() {
   const response=await fetch('./scenes.json',{cache:'no-store'});
   if(!response.ok) throw new Error('场景文件 HTTP '+response.status);
   const data=await response.json();
-  if(data.version!==1 || !Array.isArray(data.scenes) || typeof data.revision!=='string')
+  if(!Array.isArray(data.scenes) || typeof data.revision!=='string')
     throw new Error('场景文件结构无效');
   sceneStoreRevision=data.revision;
   sceneStoreScenes=data.scenes;
-  sceneStoreFilename=String(data.filename||'scenes.json').replace(/\.json$/i,'')||'scenes';
-  for(const button of [sceneListTrigger,sceneSaveTrigger]) button.textContent=sceneStoreFilename;
   renderSceneTree();
   return data;
+}
+
+function markSceneSelectionChanged() {
+  if(restoringSavedScene) return;
+  activeSceneId=null;
+  sceneOperationLabel.textContent='鼠标操作提示';
+  sceneOperationLabel.title='鼠标操作提示';
+  renderSceneTree();
 }
 
 function renderSceneTree() {
@@ -1376,9 +1384,6 @@ function captureSceneOverlays() {
         psd:sceneAssetPath(entry.sourcePair.psd),
         octave:sceneAssetPath(entry.sourcePair.octave),
       },
-      csvFiles:(entry.csvFiles||[]).map(file=>({
-        name:file.name,path:sceneAssetPath(file.url),
-      })),
       style:{...entry.style},
     };
   });
@@ -1394,10 +1399,7 @@ async function prepareSceneOverlays(scene) {
       };
       const style=mergeSvgStyle(saved.style);
       const previews=await makeColoredPair(pair,style);
-      const csvFiles=(saved.csvFiles||[]).map(file=>({
-        name:file.name,url:sceneAssetUrl(file.path),
-      }));
-      prepared.push({saved,pair,style,previews,csvFiles});
+      prepared.push({saved,pair,style,previews});
     }
     return prepared;
   } catch(error) {
@@ -1410,31 +1412,36 @@ async function restoreSceneOverlays(scene) {
   // Fetch and color every saved pair before replacing the current scene.
   // A missing file or malformed SVG therefore leaves the current view intact.
   const prepared=await prepareSceneOverlays(scene);
-  for(const key of [...overlaySelections.keys()]) removeReferenceOverlay(key);
-  colorCursor=0;
-  for(const item of prepared) {
-    const {saved,pair,style,previews,csvFiles}=item;
-    const entry={
-      sourcePair:pair,color:style.color??'#FFFFFF',style,saving:false,
-      csvFiles,downloading:false,
-    };
-    for(const key of ['psd','octave']) {
-      const preview=previews[key],element=document.createElement('img');
-      element.alt='';
-      element.decoding='async';
-      element.className='reference-overlay-image';
-      element.style.background='transparent';
-      element.src=preview.url;
-      entry[key]={element,ratio:preview.height/preview.width,blobUrl:preview.blobUrl};
+  restoringSavedScene=true;
+  try {
+    for(const key of [...overlaySelections.keys()]) removeReferenceOverlay(key);
+    colorCursor=0;
+    for(const item of prepared) {
+      const {saved,pair,style,previews}=item;
+      const entry={
+        sourcePair:pair,color:style.color??'#FFFFFF',style,saving:false,
+        csvFiles:[],downloading:false,
+      };
+      for(const key of ['psd','octave']) {
+        const preview=previews[key],element=document.createElement('img');
+        element.alt='';
+        element.decoding='async';
+        element.className='reference-overlay-image';
+        element.style.background='transparent';
+        element.src=preview.url;
+        entry[key]={element,ratio:preview.height/preview.width,blobUrl:preview.blobUrl};
+      }
+      overlaySelections.set(saved.key,entry);
+      document.getElementById('psd-overlays').append(entry.psd.element);
+      document.getElementById('octave-overlays').append(entry.octave.element);
+      appendReferenceHistory(saved.key,saved.label,entry);
+      colorCursor++;
     }
-    overlaySelections.set(saved.key,entry);
-    document.getElementById('psd-overlays').append(entry.psd.element);
-    document.getElementById('octave-overlays').append(entry.octave.element);
-    appendReferenceHistory(saved.key,saved.label,entry);
-    colorCursor++;
+    refreshAxisChecks();
+    fitSvgHeightToPane();
+  } finally {
+    restoringSavedScene=false;
   }
-  refreshAxisChecks();
-  fitSvgHeightToPane();
 }
 
 async function activateSavedScene(id) {
@@ -1491,7 +1498,6 @@ async function persistCurrentScene() {
     if(!sceneStoreRevision) await refreshSceneStore();
     const scene={
       name,
-      workbook:workbookName||null,
       view:captureSceneView(),
       overlays:captureSceneOverlays(),
     };
