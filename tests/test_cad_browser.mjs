@@ -684,8 +684,17 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       };
     });
     const waitForIncremental=async predicate=>{
-      await page.waitForFunction(predicate,null,{timeout:15000});
-      assert.equal(workbookNavigations,0,'XLSX changes must not navigate/reload the page');
+      const deadline=Date.now()+15000;
+      while(Date.now()<deadline) {
+        // page.evaluate runs in the viewer's main world; waitForFunction uses
+        // an isolated utility world and would import a second module instance.
+        if(await page.evaluate(predicate)) {
+          assert.equal(workbookNavigations,0,'XLSX changes must not navigate/reload the page');
+          return;
+        }
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.fail('Incremental XLSX update was not applied before timeout');
     };
     await page.evaluate(()=>{window.__incrementalUpdateObserved=false;});
     await page.request.post(editUrl+'?action=rename');
