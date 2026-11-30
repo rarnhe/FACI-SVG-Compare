@@ -117,17 +117,7 @@ def main():
         app.STATIC_DIR=base
         state=app.build_workbook_snapshot(book,sheets,assets,spatial.workbook_signature(book))
         state["generation"]=0
-        # Test-only endpoint to simulate Excel's owner file without opening
-        # a GUI application. Not registered by the production server.
         from tornado.web import RequestHandler
-        class TestWorkbookLock(RequestHandler):
-            def post(self):
-                lock=book.parent/("~$"+book.name)
-                if self.get_argument("locked")=="1":
-                    lock.touch()
-                else:
-                    lock.unlink(missing_ok=True)
-                self.write({"locked":lock.exists()})
         class TestWorkbookEdit(RequestHandler):
             def post(self):
                 action=self.get_argument("action")
@@ -153,9 +143,13 @@ def main():
                 elif action=="restore":
                     book.write_bytes(self.application.saved_book)
                 self.write({"action":action})
+        class TestWorkbookDisk(RequestHandler):
+            def get(self):
+                import hashlib
+                self.write({"sha256":hashlib.sha256(book.read_bytes()).hexdigest()})
         application=Application([
+            (r"/test-workbook-disk",TestWorkbookDisk),
             (r"/test-workbook-edit",TestWorkbookEdit),
-            (r"/test-workbook-lock",TestWorkbookLock),
             (r"/viewer/cad-svg-catalog/([0-9]+)/([0-9]+)",app.EllipseSvgCatalogHandler,{"state":state}),
             (r"/viewer/assets/(.*)",app.NoCacheIndexHandler,{"path":str(assets)}),
             (r"/viewer/cad-layout\.json",app.CadManifestHandler,{"state":state}),

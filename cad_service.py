@@ -54,7 +54,7 @@ def build_cad_manifest(workbook: Path | None, sheets: list[dict],
             layer["image_origin_emu"] = {"x": ox, "y": oy}
             for object_index, item in enumerate(source["objects"]):
                 obj = {key: deepcopy(value) for key, value in item.items()
-                       if key not in {"image_part", "_drawing_source"}}
+                       if key != "image_part"}
                 # Use EACH sheet's picture top-left as (0, 0) for the shared
                 # Fab/Subfab camera. Keep original coordinates in parser output.
                 obj["bounds_emu"]["x"] -= ox

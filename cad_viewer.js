@@ -574,9 +574,8 @@ function showAxisSubmenu(layer,button,date,catalog) {
     pane.append(item);
   }
   pane.hidden=false;
-  const note=catalog.time_descriptions?.[date]||'请注明详细测试场景';
+  const note=catalog.time_descriptions?.[date]||'';
   layer.menu.description.textContent=note;
-  layer.menu.description.title=catalog.sync_message||'';
   layer.menu.description.hidden=!note;
   refreshAxisChecks();
   positionAxisPanels(layer);
@@ -602,7 +601,7 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
   try {
     const index=layer.objects.indexOf(selectedObject);
     const response=await fetch('./cad-svg-catalog/'+layer.layerIndex+'/'+index,
-                               {method:'POST',headers:{'X-CAD-Sync':'1','X-CAD-Generation':String(workbookGeneration)},cache:'no-store'});
+                               {headers:{'X-CAD-Generation':String(workbookGeneration)},cache:'no-store'});
     if(!response.ok) {
       const detail=await response.json().catch(()=>({}));
       throw new Error(detail.error||'SVG catalog HTTP '+response.status);
@@ -610,9 +609,6 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
     const catalog=await response.json();
     if(layer.menu.requestId!==id) return;
     menu.replaceChildren();
-    // Keep the compact date rows unchanged; show deferred writeback as a
-    // non-blocking tooltip rather than replacing the selectable menu.
-    menu.title=catalog.sync_message||'';
     if(!catalog.dates?.length) {
       const empty=document.createElement('div');
       empty.textContent='无可用测试结果';
@@ -646,7 +642,7 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
   } catch(error) {
     if(layer.menu.requestId!==id) return;
     console.error('SVG catalog lookup failed:',error);
-    placeholder.textContent='SVG 日期同步失败：'+error.message;
+    placeholder.textContent='SVG 日期查询失败：'+error.message;
   }
 }
 
@@ -1281,7 +1277,7 @@ function showWorkbookWarning(message) {
 function watchWorkbook(initialRevision) {
   // One outstanding request at a time; no polling before scene initialization.
   // The status endpoint compares signatures and reloads a validated snapshot
-  // only when the file changes. Internal writeback does not increment revision.
+  // only when the file changes. Unchanged workbook contents do not increment revision.
   let stopped=false,timer=null;
   const stop=()=>{stopped=true;clearTimeout(timer);};
   window.addEventListener('pagehide',stop,{once:true});

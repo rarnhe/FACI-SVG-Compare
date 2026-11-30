@@ -29,8 +29,7 @@ from tornado.web import RequestHandler, StaticFileHandler
 if __package__:
     from .xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
-        parse_xlsx, workbook_signature, write_ellipse_dates, ellipse_time_descriptions,
-        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook,
+        parse_xlsx, workbook_signature, validate_two_layer_workbook,
     )
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
@@ -38,8 +37,7 @@ if __package__:
 else:
     from xlsx_spatial import (
         SpatialXlsxError, load_assets_spatial_report, format_spatial_report,
-        parse_xlsx, workbook_signature, write_ellipse_dates, ellipse_time_descriptions,
-        MISSING_TEST_DESCRIPTION, validate_two_layer_workbook,
+        parse_xlsx, workbook_signature, validate_two_layer_workbook,
     )
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
@@ -122,9 +120,7 @@ def reload_workbook_if_changed(state, asset_dir):
                 for s in sheets]
     changed = geometry(state["sheets"]) != geometry(snapshot["sheets"])
     # Content revision includes externally changed notes and raster bytes,
-    # while generation protects the geometry/object indices. Internal note
-    # writes already update the cached manifest; comparing the next snapshot
-    # against that cache prevents an automatic reload on our own writes.
+    # while generation protects the geometry/object indices.
     content_changed = (snapshot["sheets"] != state["sheets"] or
                        snapshot["manifest"] != state["manifest"] or
                        snapshot["images"] != state.get("images", {}))
@@ -165,87 +161,31 @@ class WorkbookStatusHandler(RequestHandler):
 
 
 class EllipseSvgCatalogHandler(RequestHandler):
-    """On-demand SVG index for an actual XLSX ellipse and its parent textbox."""
+    """Read-only SVG index and saved XLSX descriptions for the selected ellipse."""
 
     def initialize(self, state):
         self.state = state
 
     def get(self, layer, object_index):
+        self.set_header("Cache-Control", "no-store")
         try:
-            payload = build_ellipse_svg_catalog(
-                STATIC_DIR / "assets", self.state["sheets"],
-                int(layer), int(object_index),
-            )
-        except (ValueError, OSError):
+            # On read failure retain the last validated snapshot.
+            reload_workbook_if_changed(self.state, STATIC_DIR / "assets")
+            requested = self.request.headers.get("X-CAD-Generation")
+            if requested is not None and requested != str(self.state.get("generation", 0)):
+                self.set_status(409)
+                self.write({"error": "工作簿数据已更新，请刷新网页后重试"})
+                return
+            i, j = int(layer), int(object_index)
+            sheets = self.state["sheets"]
+            payload = build_ellipse_svg_catalog(STATIC_DIR / "assets", sheets, i, j)
+            notes = sheets[i]["objects"][j].get("time_descriptions", {})
+            payload["time_descriptions"] = {
+                date: notes[date] for date in payload["dates"] if notes.get(date)
+            }
+        except (ValueError, OSError, KeyError, IndexError):
             self.send_error(404)
             return
-        self.set_header("Cache-Control", "no-store")
-        self.write(payload)
-
-    def post(self, layer, object_index):
-        # An explicit same-origin POST from the CAD menu is required. GET
-        # stays read-only; arbitrary browser sites cannot trigger writeback.
-        if (self.request.host.split(":")[0] not in {"127.0.0.1", "localhost"}
-                or self.request.headers.get("Origin") != f"{self.request.protocol}://{self.request.host}"
-                or self.request.headers.get("X-CAD-Sync") != "1"):
-            self.send_error(403)
-            return
-        try:
-            i, j = int(layer), int(object_index)
-            reload_warning = reload_workbook_if_changed(self.state, STATIC_DIR / "assets")
-            if reload_warning:
-                raise ValueError(reload_warning)
-            requested_generation = self.request.headers.get("X-CAD-Generation")
-            if requested_generation is not None and requested_generation != str(self.state.get("generation", 0)):
-                raise ValueError("工作簿数据已更新，请刷新网页后重试")
-            cached = self.state["sheets"]
-            payload = build_ellipse_svg_catalog(STATIC_DIR / "assets", cached, i, j)
-            path = self.state["workbook"]
-            ellipse = cached[i]["objects"][j]
-            notes = ellipse.get("time_descriptions", {})
-            if payload["search_complete"] and path is not None:
-                signature = workbook_signature(path)
-                fresh = parse_xlsx(path)
-                # Do not trust old indices after external geometry edits.
-                if len(fresh) != len(cached) or any(
-                    a["sheet"] != b["sheet"] or
-                    [{k: v for k, v in o.items() if k not in {"alt_text", "time_descriptions"}}
-                     for o in a["objects"]] !=
-                    [{k: v for k, v in o.items() if k not in {"alt_text", "time_descriptions"}}
-                     for o in b["objects"]]
-                    for a, b in zip(fresh, cached)
-                ):
-                    raise ValueError("工作簿几何数据已改变，请刷新网页后重试")
-                current = fresh[i]["objects"][j]
-                # A locked workbook must not disable browsing or pretend a
-                # write succeeded. Re-read and retry on every explicit click.
-                notes = ellipse_time_descriptions(current["alt_text"])
-                try:
-                    after = write_ellipse_dates(path, current, payload["dates"], signature)
-                except PermissionError:
-                    payload["sync_status"] = "deferred"
-                    payload["sync_message"] = "Excel 工作簿暂不可写，关闭后再次点击椭圆即可同步"
-                else:
-                    payload["sync_status"] = "saved" if after != current["alt_text"] else "unchanged"
-                    notes = ellipse_time_descriptions(after)
-                    ellipse["alt_text"] = after
-                    ellipse["time_descriptions"] = notes
-                    public = self.state["manifest"]["layers"][i]["objects"][j]
-                    public["alt_text"] = after
-                    public["time_descriptions"] = notes
-                    # Do not mark a concurrent external edit as cached. Only
-                    # our own successful atomic write changes the signature.
-                    # Leave signature unchanged: the next refresh verifies
-                    # the whole workbook and image snapshot, if needed.
-            payload.setdefault("sync_status", "not_applicable")
-            payload["time_descriptions"] = {
-                date: notes.get(date) or MISSING_TEST_DESCRIPTION for date in payload["dates"]
-            }
-        except (ValueError, OSError, SpatialXlsxError, KeyError, IndexError) as error:
-            self.set_status(409)
-            self.write({"error": str(error)})
-            return
-        self.set_header("Cache-Control", "no-store")
         self.write(payload)
 
 

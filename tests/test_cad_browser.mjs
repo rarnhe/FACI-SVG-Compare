@@ -491,7 +491,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         document.querySelectorAll('#octave-overlays img').length===count &&
         document.getElementById('reference-log').textContent.includes(label),{label,count});
       await page.waitForFunction(el=>el.getAttribute('aria-checked')==='true',await axisItem.elementHandle());
-      const expectedNote=name==='Inside'?'第一条说明':name==='Partial'?'局部测点':'请注明详细测试场景';
+      const expectedNote=name==='Inside'?'第一条说明':name==='Partial'?'局部测点':'';
       const panels=await stage.evaluate(el=>{
         const p=el.querySelector('.cad-submenu'),d=el.querySelector('.cad-axis-description');
         const a=p.getBoundingClientRect(),b=d.getBoundingClientRect(),r=el.getBoundingClientRect();
@@ -509,34 +509,21 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     }
     await choose(0,'Inside',['20260704101627','20260706101627'],'20260704101627','X','BODYv2_Sheet1_R_Cube_+X_2026/07/04_10:16:27',1);
     await choose(0,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet1_R_Cube_+Z_2026/07/06_10:16:27',2);
-    // GET remains read-only and a POST without the same-origin guard is rejected.
+    // Catalog is entirely read-only. A missing B row produces no
+    // description panel; obsolete B rows are preserved on disk.
     const beforeSync=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     const outsideIndex=beforeSync.layers[0].objects.findIndex(o=>o.name==='Outside');
     const route=fixture.base+'/viewer/cad-svg-catalog/0/'+outsideIndex;
-    assert.equal((await page.request.get(route)).status(),200);
-    assert.equal((await page.request.post(route)).status(),403);
+    const beforeDisk=await (await page.request.get(fixture.base+'/test-workbook-disk')).json();
+    const catalog=await page.request.get(route);
+    assert.equal(catalog.status(),200);
+    assert.deepEqual((await catalog.json()).time_descriptions,{});
+    assert.equal((await page.request.post(route)).status(),405);
+    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
+    await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet2_R_Cube_+Z_2026/07/06_10:16:27',4);
     const unchanged=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.match(unchanged.layers[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
-    const lockUrl=fixture.base+'/test-workbook-lock';
-    assert.equal((await page.request.post(lockUrl+'?locked=1')).status(),200);
-    const deferred=await page.request.post(route,{headers:{Origin:fixture.base,'X-CAD-Sync':'1'}});
-    assert.equal(deferred.status(),200);
-    const deferredData=await deferred.json();
-    assert.equal(deferredData.sync_status,'deferred');
-    assert.equal(deferredData.time_descriptions['20260705101627'],'请注明详细测试场景');
-    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
-    const lockedManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
-    assert.equal(lockedManifest.layers[0].objects[outsideIndex].alt_text.description,
-      unchanged.layers[0].objects[outsideIndex].alt_text.description);
-    assert.equal((await page.request.post(lockUrl+'?locked=0')).status(),200);
-    const saved=await page.request.post(route,{headers:{Origin:fixture.base,'X-CAD-Sync':'1'}});
-    assert.equal(saved.status(),200);
-    assert.equal((await saved.json()).sync_status,'saved');
-    const afterSync=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
-    assert.equal(afterSync.layers[0].objects[outsideIndex].alt_text.description,'保留普通文字\n20260705101627-');
-    const otherSheet=afterSync.layers[1].objects.find(o=>o.name==='Outside');
-    assert.match(otherSheet.alt_text.description,/20250101000000-过期/);
-    await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet2_R_Cube_+Z_2026/07/06_10:16:27',4);
+    assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     for(const [label,date,axis] of [['R_Cube','20260704101627','X'],['R_Cube','20260706101627','Z'],['BODYv2','20260705101627','Y']])
       for(const suffix of ['PSD','1-3-Octave'])
         assert.ok(fetched.includes('/viewer/assets/BODYv2/'+label+'_'+date+'_+'+axis+'_'+suffix+'.svg'));
@@ -663,11 +650,12 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(await page.locator('#octave-overlays img').count(),3);
     await page.keyboard.press('Escape');
     assert.equal(await stage.locator('.cad-axis-description').isVisible(),false);
-    // Internal XLSX synchronization must not reload the browser or erase
+    // Read-only SVG browsing must not reload the browser or erase
     // its selected overlays. Wait through an actual completed status poll.
     await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
-    assert.equal(workbookNavigations,0,'internal timestamp writes must not reload the page');
+    assert.equal(workbookNavigations,0,'read-only browsing must not reload the page');
     assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     const editUrl=fixture.base+'/test-workbook-edit';
     const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     const autoReload=async action=>{
@@ -682,7 +670,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(updated.generation,oldManifest.generation+1);
     assert.equal(updated.content_revision,oldManifest.content_revision+1);
     assert.ok(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].objects.some(o=>o.name==='OutsideUpdated')));
-    const stale=await page.request.post(route,{headers:{Origin:fixture.base,'X-CAD-Sync':'1','X-CAD-Generation':String(oldManifest.generation)}});
+    const stale=await page.request.get(route,{headers:{'X-CAD-Generation':String(oldManifest.generation)}});
     assert.equal(stale.status(),409);
     // A description-only Excel edit must also refresh, without changing
     // the geometry generation.

@@ -317,8 +317,9 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("svg_styling.py",server)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("persistSvgStyle",viewer)
-        self.assertIn("method:'POST',headers:{'X-CAD-Sync':'1','X-CAD-Generation':",viewer)
-        self.assertIn("write_ellipse_dates",server)
+        self.assertNotIn("method:'POST'",viewer)
+        self.assertNotIn("write_ellipse_dates",server)
+        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
         self.assertIn("EllipseSvgCatalogHandler",server)
 
