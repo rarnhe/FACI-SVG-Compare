@@ -294,7 +294,7 @@ class TestStaticFrontend(unittest.TestCase):
         for item in ("captureSceneView()", "restoreSceneView(view)",
                      "captureSceneOverlays()", "restoreSceneOverlays(scene)",
                      "picture-bounds-normalized-v1", "style:{...entry.style}",
-                     "sceneOperationLabel.textContent=name", "method:'POST'",
+                     "sceneOperationLabel.textContent=saved?.name??name", "method:'POST'",
                      "markSceneSelectionChanged()"):
             self.assertIn(item,viewer)
         self.assertIn("class SceneStoreHandler",server)
