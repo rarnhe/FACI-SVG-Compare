@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from datetime import datetime
+import json
 import re
 from urllib.parse import quote
 
@@ -110,6 +111,18 @@ def name_matches(candidate: str, identifier: str) -> bool:
     match = re.search(r"(?<![A-Za-z0-9])" + re.escape(identifier) + r"(?![A-Za-z0-9])",
                       candidate, re.IGNORECASE)
     return match is not None
+
+
+def svg_selection_key(catalog: dict, date: str, axis: str) -> str:
+    """Stable test-data identity, independent of CAD layer and ellipse name."""
+    value = {"folder": str(catalog.get("folder") or "").strip()}
+    if catalog.get("target_kind") == "rectangle":
+        match = str(catalog.get("search_identifier") or "").strip()
+        if match:
+            value["match"] = match
+    value["timestamp"] = str(date)
+    value["axis"] = str(axis).upper()
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def build_ellipse_svg_catalog(asset_dir: Path, sheets: list[dict],

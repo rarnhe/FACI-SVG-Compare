@@ -85,6 +85,24 @@ class TestSvgCatalog(unittest.TestCase):
             self.assertEqual([v["name"] for v in files],[prefix+"_b.CSV",prefix+"_PSD.csv",prior])
             self.assertTrue(all("%2BX" in v["url"] for v in files))
 
+    def test_compact_selection_keys_exclude_layer_and_shape_kind(self):
+        rectangle = {
+            "folder": "BODYv2", "sheet": "Fab", "target_kind": "rectangle",
+            "identifier": "R_Cube", "search_identifier": "R_Cube",
+        }
+        outside = {
+            "folder": "1C", "sheet": "FAB", "target_kind": "ellipse",
+            "identifier": "p1", "search_identifier": "1C",
+        }
+        self.assertEqual(catalog.svg_selection_key(rectangle, "20260704101627", "X"),
+                         '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}')
+        key = catalog.svg_selection_key(outside, "20260711144049", "Z")
+        self.assertEqual(key, '{"folder":"1C","timestamp":"20260711144049","axis":"Z"}')
+        self.assertNotRegex(key, r"FAB|SUBFAB|rectangle|ellipse|\\.svg")
+        outside["sheet"] = "SUBFAB"
+        outside["identifier"] = "another-ellipse"
+        self.assertEqual(catalog.svg_selection_key(outside, "20260711144049", "Z"), key)
+
     def test_enclosing_textbox_and_rectangle(self):
         objects=sample_objects()
         self.assertIs(catalog.enclosing_textbox(objects,objects[2]),objects[0])

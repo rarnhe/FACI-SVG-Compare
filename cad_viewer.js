@@ -1214,17 +1214,6 @@ const sceneNameInput=document.getElementById('scene-name-input');
 const sceneSaveError=document.getElementById('scene-save-error');
 const sceneSaveConfirm=document.getElementById('scene-save-confirm');
 
-function sceneAssetPath(urlValue) {
-  const url=new URL(urlValue,window.location.href);
-  const root=new URL('./assets/',window.location.href);
-  if(url.origin!==root.origin || !url.pathname.startsWith(root.pathname))
-    throw new Error('场景只能引用当前 assets 目录中的文件');
-  const parts=url.pathname.slice(root.pathname.length).split('/').map(part=>decodeURIComponent(part));
-  if(!parts.length || parts.some(part=>!part || part==='.' || part==='..' || /[\\/\0]/.test(part)))
-    throw new Error('场景资源路径无效');
-  return parts.join('/');
-}
-
 function sceneAssetUrl(path) {
   if(typeof path!=='string' || !path || path.includes('\\') || path.includes('\0'))
     throw new Error('场景资源路径无效');
@@ -1380,10 +1369,6 @@ function captureSceneOverlays() {
     return {
       key,
       label:entry.legend?.textContent||key,
-      files:{
-        psd:sceneAssetPath(entry.sourcePair.psd),
-        octave:sceneAssetPath(entry.sourcePair.octave),
-      },
       style:{...entry.style},
     };
   });

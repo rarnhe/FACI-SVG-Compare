@@ -98,33 +98,64 @@ def _read_document(path: Path) -> tuple[bytes, dict]:
         normalized_scenes.append(normalized)
     return raw, {"scenes": normalized_scenes}
 
-def _asset_relative(value: object, assets_dir: Path, suffix: str,
-                    *, check_file: bool) -> str:
-    if not isinstance(value, str) or not value or len(value) > 2048:
-        raise SceneStoreError("SVG 资源路径无效")
-    if "\\" in value or "\x00" in value or ":" in value:
-        raise SceneStoreError("资源路径包含非法字符")
-    parts = value.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        raise SceneStoreError("资源路径不允许绝对路径或目录穿越")
-    if not parts[-1].lower().endswith(suffix.lower()):
-        raise SceneStoreError(f"资源文件必须以 {suffix} 结尾")
-    if check_file:
-        base = assets_dir.resolve()
-        target = assets_dir.joinpath(*parts)
-        cursor = assets_dir
-        for part in parts:
-            cursor = cursor / part
-            if cursor.is_symlink():
-                raise SceneStoreError("不允许通过符号链接访问资源")
-        try:
-            resolved = target.resolve(strict=True)
-            resolved.relative_to(base)
-        except (OSError, ValueError) as error:
-            raise SceneStoreError("场景引用的资源不存在或位于 assets 之外") from error
-        if not resolved.is_file():
-            raise SceneStoreError("场景引用的资源不是普通文件")
-    return "/".join(parts)
+def _selection_key(value: object, *, allow_legacy: bool) -> str:
+    if not isinstance(value, str) or not value or len(value) > MAX_KEY_LENGTH:
+        raise SceneStoreError("SVG 选择标识无效")
+    try:
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise SceneStoreError("SVG 选择标识格式无效") from error
+
+    # Migrate the old [folder, sheet, target_kind, identifier, date, axis] key.
+    if allow_legacy and isinstance(parsed, list) and len(parsed) == 6:
+        folder, _sheet, target_kind, identifier, timestamp, axis = parsed
+        if target_kind == "rectangle":
+            parsed = {"folder": folder, "match": identifier,
+                      "timestamp": timestamp, "axis": axis}
+        elif target_kind == "ellipse":
+            parsed = {"folder": folder, "timestamp": timestamp, "axis": axis}
+        else:
+            raise SceneStoreError("旧版 SVG 选择标识中的图形类型无效")
+
+    if not isinstance(parsed, dict):
+        raise SceneStoreError("SVG 选择标识必须是 JSON 对象")
+    fields = set(parsed)
+    if fields not in ({"folder", "timestamp", "axis"},
+                      {"folder", "match", "timestamp", "axis"}):
+        raise SceneStoreError("SVG 选择标识包含冗余或未知字段")
+
+    folder = parsed.get("folder")
+    if (not isinstance(folder, str) or not folder.strip()
+            or folder.strip() in {".", ".."} or len(folder.strip()) > 255
+            or any(char in folder for char in ("/", "\\", ":", "\\x00"))
+            or any(ord(char) < 32 for char in folder)):
+        raise SceneStoreError("SVG 目录标识无效")
+    normalized = {"folder": folder.strip()}
+
+    if "match" in parsed:
+        match = parsed.get("match")
+        if (not isinstance(match, str) or not match.strip()
+                or len(match) > MAX_LABEL_LENGTH
+                or any(ord(char) < 32 for char in match)):
+            raise SceneStoreError("SVG 测点匹配标识无效")
+        normalized["match"] = match.strip()
+
+    timestamp = parsed.get("timestamp")
+    if not isinstance(timestamp, str) or not re.fullmatch(r"\\d{14}", timestamp):
+        raise SceneStoreError("SVG 时间标识必须为 14 位数字")
+    try:
+        datetime.strptime(timestamp, "%Y%m%d%H%M%S")
+    except ValueError as error:
+        raise SceneStoreError("SVG 时间标识不是有效日期时间") from error
+    axis = parsed.get("axis")
+    if not isinstance(axis, str) or axis.upper() not in {"X", "Y", "Z"}:
+        raise SceneStoreError("SVG 方向标识无效")
+    normalized["timestamp"] = timestamp
+    normalized["axis"] = axis.upper()
+    result = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    if len(result) > MAX_KEY_LENGTH:
+        raise SceneStoreError("SVG 选择标识过长")
+    return result
 
 
 def _vector(value: object, size: int, field: str) -> list[float]:
@@ -194,24 +225,30 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
     for overlay in overlays:
         if not isinstance(overlay, dict):
             raise SceneStoreError("SVG 选择项格式无效")
-        key, label = overlay.get("key"), overlay.get("label")
-        if not isinstance(key, str) or not key or len(key) > MAX_KEY_LENGTH:
-            raise SceneStoreError("SVG 选择标识无效")
+        raw_key, label = overlay.get("key"), overlay.get("label")
+        key = _selection_key(raw_key, allow_legacy=stored)
         if key in keys:
+            if stored:
+                # Old Fab/Subfab entries can refer to the same test data now.
+                continue
             raise SceneStoreError("场景包含重复的 SVG 选择项")
         keys.add(key)
         if not isinstance(label, str) or not label or len(label) > MAX_LABEL_LENGTH:
             raise SceneStoreError("SVG 图例名称无效")
-        files = overlay.get("files")
-        if not isinstance(files, dict):
-            raise SceneStoreError("SVG 成对资源路径缺失")
-        psd = _asset_relative(files.get("psd"), assets_dir, "_PSD.svg", check_file=check_files)
-        octave = _asset_relative(files.get("octave"), assets_dir, "_1-3-Octave.svg", check_file=check_files)
-        if str(Path(psd).parent) != str(Path(octave).parent):
-            raise SceneStoreError("PSD 与倍频程 SVG 必须位于同一目录")
+        if stored:
+            try:
+                legacy = json.loads(raw_key)
+            except (TypeError, json.JSONDecodeError):
+                legacy = None
+            if isinstance(legacy, list) and len(legacy) == 6 and legacy[2] == "ellipse":
+                folder, sheet, _kind, _identifier, timestamp, axis = legacy
+                date = str(timestamp)
+                if re.fullmatch(r"\\d{14}", date):
+                    label = (f"{folder}_{sheet}_+{str(axis).upper()}_"
+                             f"{date[:4]}/{date[4:6]}/{date[6:8]}_"
+                             f"{date[8:10]}:{date[10:12]}:{date[12:14]}")
         normalized_overlays.append({
             "key": key, "label": label,
-            "files": {"psd": psd, "octave": octave},
             "style": _style(overlay.get("style")),
         })
     result = {
@@ -226,10 +263,9 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
         except (ValueError, TypeError, AttributeError) as error:
             raise SceneStoreError("场景 ID 无效") from error
         created = value.get("created_at")
-        updated = value.get("updated_at")
-        if not isinstance(created, str) or not isinstance(updated, str):
-            raise SceneStoreError("场景时间戳无效")
-        result.update({"id": scene_id, "created_at": created, "updated_at": updated})
+        if not isinstance(created, str):
+            raise SceneStoreError("场景创建时间戳无效")
+        result.update({"id": scene_id, "created_at": created})
     return result
 
 
@@ -258,7 +294,7 @@ def save_scene(path: Path, assets_dir: Path, expected_revision: object,
                for item in document["scenes"]):
             raise SceneAlreadyExists("同名场景已经存在，请更换名称")
         now = _now()
-        scene.update({"id": str(uuid.uuid4()), "created_at": now, "updated_at": now})
+        scene.update({"id": str(uuid.uuid4()), "created_at": now})
         updated = {"scenes": [*document["scenes"], scene]}
         encoded = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(encoded) > MAX_STORE_BYTES:

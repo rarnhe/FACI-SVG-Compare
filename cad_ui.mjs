@@ -131,23 +131,32 @@ export function formatSvgTimestamp(date,separator=' ') {
   return m?m[1]+'/'+m[2]+'/'+m[3]+separator+m[4]+':'+m[5]+':'+m[6]:raw;
 }
 
-/** Viewer legend: folder_sheet_rectangle-or-ellipse_+direction_YYYY/MM/DD_HH:mm:ss. */
+/** Viewer legend: folder_sheet_[rectangle]_+direction_YYYY/MM/DD_HH:mm:ss. */
 export function svgLegendName(catalog,axis,date) {
-  return [
+  const parts=[
     String(catalog.folder||'').trim(),
     String(catalog.sheet||'').trim(),
-    String(catalog.identifier||'').trim(),
-    '+'+String(axis||'').toUpperCase(),
-    formatSvgTimestamp(date,'_'),
-  ].join('_');
+  ];
+  // An ellipse outside every rectangle is only a clickable locator.
+  // Its own shape name is not part of the selected test-data label.
+  if(catalog.target_kind==='rectangle') {
+    const identifier=String(catalog.identifier||'').trim();
+    if(identifier) parts.push(identifier);
+  }
+  parts.push('+'+String(axis||'').toUpperCase(),formatSvgTimestamp(date,'_'));
+  return parts.join('_');
 }
 
-/** Keep the raw timestamp as the selection identity, independent of formatting. */
+/** Stable test-data identity; excludes layer, shape kind/name and SVG paths. */
 export function svgSelectionKey(catalog,date,axis) {
-  return JSON.stringify([
-    catalog.folder,catalog.sheet,catalog.target_kind,catalog.identifier,
-    date,String(axis||'').toUpperCase(),
-  ]);
+  const key={folder:String(catalog.folder||'').trim()};
+  if(catalog.target_kind==='rectangle') {
+    const match=String(catalog.search_identifier||catalog.identifier||'').trim();
+    if(match) key.match=match;
+  }
+  key.timestamp=String(date||'');
+  key.axis=String(axis||'').toUpperCase();
+  return JSON.stringify(key);
 }
 
 /** Fit both complete SVG images at a common pixel width; never overflow. */
