@@ -309,8 +309,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         {...shape('Rotated','rectangle',100,35,80,30,''),rotation_degrees:32},
         shape('Cube','rectangle',30,110,70,50,'z=0.5x'),
         shape('Inside','ellipse',55,125,12,12,''),
-        shape('Partial','ellipse',94,125,12,12,''),
-        shape('Outside','ellipse',220,125,12,12,''),
+        {...shape('Partial','ellipse',94,125,12,8,''),rotation_degrees:30},
+        {...shape('Outside','ellipse',220,125,18,8,''),rotation_degrees:30},
       ],
     }))};
   const fixture=await startXlsxGeometryFixture();
