@@ -353,6 +353,14 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       assert.fail('Workbook raster and shapes did not initialize');
     };
     await waitForWorkbookScene();
+    assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
+    assert.equal(await page.locator('#scene-save-trigger').textContent(),'☆');
+    assert.equal(await page.locator('#scene-tree-header span').count(),0);
+    assert.equal(await page.locator('#scene-save-dialog h2').count(),0);
+    const toolbarBounds=await page.locator('#cad-toolbar').boundingBox();
+    const cadPaneBounds=await page.locator('#cad-pane').boundingBox();
+    assert.ok(toolbarBounds.width<cadPaneBounds.width-100,
+      JSON.stringify({toolbarBounds,cadPaneBounds}));
     let workbookNavigations=0;
     page.on('framenavigated',frame=>{if(frame===page.mainFrame()) workbookNavigations++;});
     const measured=await page.evaluate(async()=>{
@@ -527,6 +535,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const outsideIndex=beforeSync.layers[0].objects.findIndex(o=>o.name==='Outside');
     const route=fixture.base+'/viewer/cad-svg-catalog/0/'+outsideIndex;
     const beforeDisk=await (await page.request.get(fixture.base+'/test-workbook-disk')).json();
+    const emptySidecar=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
+    assert.deepEqual(emptySidecar,{exists:false,name:'geometry.json',document:null},
+      'opening the scene list must not create the workbook sidecar');
     const catalog=await page.request.get(route);
     assert.equal(catalog.status(),200);
     assert.deepEqual((await catalog.json()).time_descriptions,{});
@@ -628,6 +639,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const expectedCamera=await cameraState();
     await page.locator('#scene-save-trigger').click();
     const sceneInput=page.locator('#scene-name-input');
+    assert.equal(await page.locator('#scene-save-dialog h2').count(),0);
+    assert.equal(await page.locator('#scene-save-dialog').getAttribute('aria-label'),'保存场景');
     assert.equal(await sceneInput.getAttribute('placeholder'),'设置待保存场景名');
     await sceneInput.press('Enter'); // Empty placeholder text must not create a scene.
     assert.equal((await (await page.request.get(fixture.base+'/viewer/scenes.json')).json()).scenes.length,0);
@@ -639,14 +652,21 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     });
     await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
     const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
-    const savedScene=savedStore.scenes[0];
+    assert.equal(savedStore.filename,'geometry.json');
+    const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
+    assert.equal(sidecarDisk.exists,true);
+    assert.equal(sidecarDisk.name,'geometry.json');
+    assert.deepEqual(Object.keys(sidecarDisk.document),['scenes']);
+    const savedScene=sidecarDisk.document.scenes[0];
+    assert.ok(!('version' in sidecarDisk.document));
+    assert.ok(!('workbook' in savedScene));
     assert.equal(savedScene.overlays.length,3);
     assert.deepEqual(savedScene.overlays[0].style,
       {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
-    assert.equal(savedScene.overlays[0].csvFiles.length,2);
+    assert.ok(!('csvFiles' in savedScene.overlays[0]));
     assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
     assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
-    assert.equal(await page.locator('#scene-list-trigger').textContent(),'scenes');
+    assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
 
     // Change the live camera and remove one pair; selecting the tree item
     // must reconstruct the previous view and all paired, recolored overlays.
@@ -750,8 +770,12 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await toggle.click();
     await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===4);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'鼠标操作提示',
+      'adding a legend item exits the saved-scene label');
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'鼠标操作提示',
+      'removing a legend item restores the mouse-operation hint');
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     assert.equal(await page.locator('#octave-overlays img').count(),3);
     await page.keyboard.press('Escape');

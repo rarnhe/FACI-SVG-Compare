@@ -23,6 +23,7 @@ python -m OneThreeOctave-SVG-Compare
 ```text
 assets/
 ├── luoD.xlsx              # 两个 Sheet 各有一张内嵌图片，直接作为左侧背景
+├── luoD.json              # 可选：同名场景文件，首次保存时自动创建
 ├── PSD_base.svg           # 右侧 PSD 参考底图
 └── 1-3-Octave_base.svg    # 右侧倍频程参考底图
 ```
@@ -74,11 +75,47 @@ assets/
 
 ## 场景保存与恢复
 
-assets/scenes.json 是唯一的场景数据文件。Fab 左上角的 scenes 按钮打开可在左侧 CAD 区域内拖动的场景树；选择一级场景条目后，恢复左侧联动相机视图和右侧已加载的 PSD / 1-3-Octave SVG 成对叠加图及各自颜色、线型、线宽。右侧左上角同名按钮打开居中保存窗口，输入非空场景名并按 Enter 即可追加保存；同名场景不覆盖，需使用不同名称。
+每个 XLSX 使用**同目录、同文件名、仅扩展名改为 .json** 的独立场景文件。例如 assets/luoD.xlsx 对应 assets/luoD.json。场景列表读取不会创建文件；只有首次保存时才自动创建 JSON，后续保存以增量方式追加。不同 XLSX 的场景完全隔离。旧的全局 assets/scenes.json 不再使用。
 
-场景保存的视图不是屏幕像素坐标：相机目标点与图纸中心的偏移、相机相对目标点的位置向量均按图片边界的最大跨度归一化；另保存相机四元数、up 向量和相对于初始适配比例的缩放倍数。因此窗口大小、DPI、浏览器缩放和左右分栏比例变化时，平移、旋转/倾斜和缩放仍能按图纸比例恢复。Fab/Subfab 共用相机变换，只保存一份联动视图。
+JSON 根节点只有 scenes 数组，不再保存版本号或重复的工作簿名称。每个场景只保存名称、创建/更新时间、归一化相机视图，以及已选择的 PSD / 1-3-Octave SVG 成对资源路径、图例名称、选择键和颜色/线型/线宽。CSV 是可由原始资源重新检索的辅助数据，不写入场景文件。文件结构示例：
 
-每个 SVG 选择项保存两张原始 SVG 在 assets/ 内的相对路径、图例名称、选择键、CSV 资源相对路径及颜色/线型/线宽设置；不把 SVG 二进制内容或临时 Blob URL 写入 JSON。场景 API 由本地 Python 服务提供，服务端校验路径、文件后缀、样式值、向量和场景名称，并使用 revision 乐观并发检查及同目录临时文件 + 原子替换写入。scenes.json 只保存场景元数据，不修改原始 XLSX、CSV 或 SVG 文件。
+    {
+      "scenes": [
+        {
+          "id": "自动生成的场景 ID",
+          "created_at": "创建时间",
+          "updated_at": "更新时间",
+          "name": "现场巡检",
+          "view": {
+            "space": "picture-bounds-normalized-v1",
+            "target": [0.1, -0.2, 0],
+            "offset": [0, 0, 2.5],
+            "quaternion": [0, 0, 0, 1],
+            "up": [0, 1, 0],
+            "zoom": 1.25
+          },
+          "overlays": [
+            {
+              "key": "测点选择标识",
+              "label": "图例名称",
+              "files": {
+                "psd": "BODYv2/测点_PSD.svg",
+                "octave": "BODYv2/测点_1-3-Octave.svg"
+              },
+              "style": {
+                "color": "#4DAF4A",
+                "lineWidth": 3,
+                "lineStyle": "8 5"
+              }
+            }
+          ]
+        }
+      ]
+    }
+
+场景视图不是屏幕像素坐标：相机目标点与图纸中心的偏移、相机相对目标点的位置向量均按图片边界的最大跨度归一化；另保存相机四元数、up 向量和相对于初始适配比例的缩放倍数。因此窗口大小、DPI、浏览器缩放和左右分栏比例变化时，平移、旋转/倾斜和缩放仍能按图纸比例恢复。Fab/Subfab 共用相机变换，只保存一份联动视图。
+
+场景 API 由本地 Python 服务提供，服务端校验路径、文件后缀、样式值、向量和场景名称，并使用 revision 乐观并发检查及同目录临时文件 + 原子替换写入。旧版同名 sidecar 中的 version、workbook 和 csvFiles 会在下次保存时自动清理。原始 XLSX、CSV 和 SVG 文件始终只读。
 
 ## 页面可调分割
 

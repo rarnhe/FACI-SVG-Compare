@@ -6,10 +6,9 @@ The right pane uses exactly these optional SVG filenames:
 - PSD_base.svg
 - 1-3-Octave_base.svg
 
+For each workbook, named scenes are stored beside it in a JSON file with
+the same base name (for example, luoD.xlsx -> luoD.json). The sidecar is
+created only when the first scene is saved; reading the scene list does
+not create it. These JSON files are local user data and are git-ignored.
+
 Original XLSX is never served by HTTP. No GLB or Service Worker is required.
-
-
-Scene persistence:
-- scenes.json is the only JSON file in this directory.
-- The application stores named viewer scenes here; do not rename it while the app is running.
-- Original SVG and workbook files remain read-only.
