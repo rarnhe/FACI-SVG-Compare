@@ -716,6 +716,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(afterGeometry.target,beforeView.target,'CAD pan target preserved');
     assert.deepEqual(afterGeometry.quaternion,beforeView.quaternion,'CAD rotation preserved');
     assert.equal(afterGeometry.x,updated.layers[0].objects.find(o=>o.name==='OutsideUpdated').bounds_emu.x);
+    assert.notEqual(afterGeometry.x,oldManifest.layers[0].objects[outsideIndex].bounds_emu.x,
+      'geometry edit must update the live shape position');
     assert.equal(afterGeometry.clickable,6);
     assert.equal(afterGeometry.hoverable,7);
     assert.deepEqual(afterGeometry.psd,beforeView.psd,'PSD overlays and colored curves preserved');
@@ -726,6 +728,12 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(afterGeometry.leftSvgWidth,beforeView.leftSvgWidth,'left SVG zoom preserved');
 
     // A description-only XLSX edit is patched into the same live scene.
+    const meshBeforeNotes=await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      window.__meshBeforeNotes=layers[0].hoverable[0];
+      return layers[0].hoverable[0]!==undefined;
+    });
+    assert.equal(meshBeforeNotes,true);
     await page.request.post(editUrl+'?action=notes');
     await waitForIncremental(async()=>{
       const {layers}=await import('/viewer/cad_viewer.js');
@@ -734,6 +742,10 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const noted=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.equal(noted.generation,updated.generation);
     assert.equal(noted.content_revision,updated.content_revision+1);
+    assert.equal(await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers[0].hoverable[0]===window.__meshBeforeNotes;
+    }),true,'description-only updates do not rebuild the CAD scene');
     assert.equal(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].camera.zoom),beforeView.zoom);
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     const beforeCorrupt=workbookNavigations;

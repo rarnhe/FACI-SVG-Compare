@@ -1292,87 +1292,98 @@ function disposeWorkbookGroup(group) {
 }
 
 async function applyWorkbookUpdate(data) {
-  // Keep each camera's complete view transform. A new XLSX snapshot changes
-  // drawing data, not the user's current zoom, pan or rotation.
-  const views=layers.map(layer=>({
-    position:layer.camera.position.clone(),
-    quaternion:layer.camera.quaternion.clone(),
-    up:layer.camera.up.clone(),
-    target:layer.controls.target.clone(),
-    zoom:layer.camera.zoom,
-  }));
-  closeContextMenus();
-  const layerImages=data.layers.map(src=>
-    src?.objects?.find(item=>item.type==='image')||null);
-  const textures=await Promise.all(layerImages.map(item=>
-    loadCadTexture(item?.image_url)));
-  const bounds=layerImages.map(item=>({
-    width:(item?.bounds_emu?.width||9525)*EMU_TO_PX,
-    height:(item?.bounds_emu?.height||9525)*EMU_TO_PX,
-  }));
-  const transforms=pictureLayerScales(bounds);
-
-  textTextures.length=0;
-  for(let i=0;i<layers.length;i++) {
-    const layer=layers[i],layerData=data.layers[i]||{};
-    for(const child of [...layer.scene.children]) {
-      if(child.userData.isWorkbookObjectGroup) disposeWorkbookGroup(child);
-    }
-    layer.clickable=[];
-    layer.hoverable=[];
-    layer.outlineMeshes=[];
-    layer.outlineZoom=null;
-    layer.selectedMesh=null;
-    layer.selectedInfo.textContent='';
-    layer.objects=layerData.objects||[];
-    layer.sheetName=layerData.sheet||'';
-    layer.scaleX=transforms[i]?.x||1;
-    layer.scaleY=layer.scaleX;
-    layer.images=layerImages[i]?[layerImages[i]]:[];
-    if(!layerData.available) continue;
-    const rectangles=rectangleSpecs(layer.objects,obj=>toWorldRect(obj,layer));
-    for(const item of layer.objects) {
-      if(item.type==='image') drawImage(layer,item,textures[i]);
-      if(item.type==='shape') drawShape(layer,item,rectangles);
-    }
-  }
-
-  collectPictureBounds();
-  const stage=layers[0].stage;
-  baseFitScale=fitScale(Math.max(1,stage.clientWidth),Math.max(1,stage.clientHeight));
-  // Preserve the actual camera zoom rather than resetting to the new fit.
-  userCadZoom=views[0].zoom/baseFitScale;
-  syncing=true;
-  try {
+  const geometryChanged=data.generation!==workbookGeneration;
+  if(!geometryChanged) {
+    // Notes/metadata-only edits update the object references consumed by
+    // picking and menus. Keep all WebGL objects, cameras and overlays intact.
     for(let i=0;i<layers.length;i++) {
-      const layer=layers[i],view=views[i];
-      layer.camera.position.copy(view.position);
-      layer.camera.quaternion.copy(view.quaternion);
-      layer.camera.up.copy(view.up);
-      layer.controls.target.copy(view.target);
-      layer.controls.minZoom=baseFitScale*MIN_USER_ZOOM;
-      layer.controls.maxZoom=baseFitScale*MAX_USER_ZOOM;
-      layer.camera.zoom=view.zoom;
-      layer.camera.updateProjectionMatrix();
-      layer.controls.update();
+      const layer=layers[i],previous=layer.objects,next=data.layers[i]?.objects||[];
+      for(const mesh of layer.hoverable) {
+        const index=previous.indexOf(mesh.userData.cadObject);
+        if(index>=0 && next[index]) mesh.userData.cadObject=next[index];
+      }
+      layer.objects=next;
+      layer.sheetName=data.layers[i]?.sheet||'';
+      layer.images=next.filter(item=>item.type==='image');
     }
-  } finally {syncing=false;}
-  scheduleCadResize();
+  } else {
+    // Keep each camera's complete view transform. Geometry/image changes
+    // replace only CAD scene roots, never the page or the SVG/curve DOM.
+    const views=layers.map(layer=>({
+      position:layer.camera.position.clone(),
+      quaternion:layer.camera.quaternion.clone(),
+      up:layer.camera.up.clone(),
+      target:layer.controls.target.clone(),
+      zoom:layer.camera.zoom,
+    }));
+    closeContextMenus();
+    const layerImages=data.layers.map(src=>
+      src?.objects?.find(item=>item.type==='image')||null);
+    const textures=await Promise.all(layerImages.map(item=>
+      loadCadTexture(item?.image_url)));
+    const bounds=layerImages.map(item=>({
+      width:(item?.bounds_emu?.width||9525)*EMU_TO_PX,
+      height:(item?.bounds_emu?.height||9525)*EMU_TO_PX,
+    }));
+    const transforms=pictureLayerScales(bounds);
+
+    textTextures.length=0;
+    for(let i=0;i<layers.length;i++) {
+      const layer=layers[i],layerData=data.layers[i]||{};
+      for(const child of [...layer.scene.children]) {
+        if(child.userData.isWorkbookObjectGroup) disposeWorkbookGroup(child);
+      }
+      layer.clickable=[];
+      layer.hoverable=[];
+      layer.outlineMeshes=[];
+      layer.outlineZoom=null;
+      layer.selectedMesh=null;
+      layer.selectedInfo.textContent='';
+      layer.objects=layerData.objects||[];
+      layer.sheetName=layerData.sheet||'';
+      layer.scaleX=transforms[i]?.x||1;
+      layer.scaleY=layer.scaleX;
+      layer.images=layerImages[i]?[layerImages[i]]:[];
+      if(!layerData.available) continue;
+      const rectangles=rectangleSpecs(layer.objects,obj=>toWorldRect(obj,layer));
+      for(const item of layer.objects) {
+        if(item.type==='image') drawImage(layer,item,textures[i]);
+        if(item.type==='shape') drawShape(layer,item,rectangles);
+      }
+    }
+
+    collectPictureBounds();
+    const stage=layers[0].stage;
+    baseFitScale=fitScale(Math.max(1,stage.clientWidth),Math.max(1,stage.clientHeight));
+    userCadZoom=views[0].zoom/baseFitScale;
+    syncing=true;
+    try {
+      for(let i=0;i<layers.length;i++) {
+        const layer=layers[i],view=views[i];
+        layer.camera.position.copy(view.position);
+        layer.camera.quaternion.copy(view.quaternion);
+        layer.camera.up.copy(view.up);
+        layer.controls.target.copy(view.target);
+        layer.controls.minZoom=baseFitScale*MIN_USER_ZOOM;
+        layer.controls.maxZoom=baseFitScale*MAX_USER_ZOOM;
+        layer.camera.zoom=view.zoom;
+        layer.camera.updateProjectionMatrix();
+        layer.controls.update();
+      }
+    } finally {syncing=false;}
+    scheduleCadResize();
+  }
 
   workbookGeneration=data.generation??workbookGeneration;
   workbookName=data.workbook||workbookName;
   document.title=workbookName.replace(/\\.xlsx$/i,'')||'Fab / Subfab CAD';
   showWorkbookWarning(data.reload_warning);
-
-  // Update only changed base SVG sources. Existing user-selected overlays,
-  // legend styles, pane split, scroll position and Blob URLs remain intact.
   for(const key of ['psd','octave']) {
     const info=data.reference_svgs?.[key];
     if(info?.available && referenceImages.get(key)?.url!==info.url)
       referenceImage(key,info);
   }
 }
-
 function watchWorkbook(initialRevision) {
   let appliedRevision=initialRevision;
   let stopped=false,timer=null;

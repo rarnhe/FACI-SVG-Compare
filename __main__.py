@@ -118,7 +118,8 @@ def reload_workbook_if_changed(state, asset_dir):
         return [(s["sheet"], [{k: v for k, v in o.items()
                  if k not in {"alt_text", "time_descriptions"}} for o in s["objects"]])
                 for s in sheets]
-    changed = geometry(state["sheets"]) != geometry(snapshot["sheets"])
+    changed = (geometry(state["sheets"]) != geometry(snapshot["sheets"]) or
+               snapshot["images"] != state.get("images", {}))
     # Content revision includes externally changed notes and raster bytes,
     # while generation protects the geometry/object indices.
     content_changed = (snapshot["sheets"] != state["sheets"] or
