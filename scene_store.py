@@ -127,7 +127,7 @@ def _selection_key(value: object, *, allow_legacy: bool) -> str:
     folder = parsed.get("folder")
     if (not isinstance(folder, str) or not folder.strip()
             or folder.strip() in {".", ".."} or len(folder.strip()) > 255
-            or any(char in folder for char in ("/", "\\", ":", "\\x00"))
+            or any(char in folder for char in ("/", "\\", ":", "\0"))
             or any(ord(char) < 32 for char in folder)):
         raise SceneStoreError("SVG 目录标识无效")
     normalized = {"folder": folder.strip()}
@@ -141,7 +141,7 @@ def _selection_key(value: object, *, allow_legacy: bool) -> str:
         normalized["match"] = match.strip()
 
     timestamp = parsed.get("timestamp")
-    if not isinstance(timestamp, str) or not re.fullmatch(r"\\d{14}", timestamp):
+    if not isinstance(timestamp, str) or not re.fullmatch(r"\d{14}", timestamp):
         raise SceneStoreError("SVG 时间标识必须为 14 位数字")
     try:
         datetime.strptime(timestamp, "%Y%m%d%H%M%S")
@@ -243,7 +243,7 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
             if isinstance(legacy, list) and len(legacy) == 6 and legacy[2] == "ellipse":
                 folder, sheet, _kind, _identifier, timestamp, axis = legacy
                 date = str(timestamp)
-                if re.fullmatch(r"\\d{14}", date):
+                if re.fullmatch(r"\d{14}", date):
                     label = (f"{folder}_{sheet}_+{str(axis).upper()}_"
                              f"{date[:4]}/{date[4:6]}/{date[6:8]}_"
                              f"{date[8:10]}:{date[10:12]}:{date[12:14]}")

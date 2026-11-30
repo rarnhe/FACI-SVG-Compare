@@ -293,7 +293,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn('id="scene-save-title"',html)
         for item in ("captureSceneView()", "restoreSceneView(view)",
                      "captureSceneOverlays()", "restoreSceneOverlays(scene)",
-                     "picture-bounds-normalized-v1", "sceneAssetPath(entry.sourcePair.psd)",
+                     "picture-bounds-normalized-v1", "style:{...entry.style}",
                      "sceneOperationLabel.textContent=name", "method:'POST'",
                      "markSceneSelectionChanged()"):
             self.assertIn(item,viewer)
@@ -304,6 +304,11 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("VERSION =",store)
         self.assertNotIn('"csvFiles":',store)
         self.assertNotIn('"workbook": workbook',store)
+        self.assertNotIn('"updated_at":',store)
+        self.assertIn("_selection_key(raw_key, allow_legacy=stored)",store)
+        self.assertIn("svg_selection_key(catalog, date, axis)",server)
+        self.assertIn("self._catalog_index()",server)
+        self.assertNotIn("sceneAssetPath(",viewer)
         self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
 
 
