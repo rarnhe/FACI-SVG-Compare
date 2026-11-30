@@ -98,7 +98,7 @@ class TestSvgCatalog(unittest.TestCase):
                          '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}')
         key = catalog.svg_selection_key(outside, "20260711144049", "Z")
         self.assertEqual(key, '{"folder":"1C","timestamp":"20260711144049","axis":"Z"}')
-        self.assertNotRegex(key, r"FAB|SUBFAB|rectangle|ellipse|\\.svg")
+        self.assertNotRegex(key, r"FAB|SUBFAB|rectangle|ellipse|\.svg")
         outside["sheet"] = "SUBFAB"
         outside["identifier"] = "another-ellipse"
         self.assertEqual(catalog.svg_selection_key(outside, "20260711144049", "Z"), key)

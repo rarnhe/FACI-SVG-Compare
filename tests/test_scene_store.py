@@ -133,15 +133,23 @@ class TestSceneStore(unittest.TestCase):
 
     def test_legacy_outside_ellipse_key_drops_ellipse_name_from_key_and_label(self):
         scene = self.scene("Legacy outside")
+        scene["id"] = "00000000-0000-0000-0000-000000000001"
+        scene["created_at"] = "2026-11-30T09:57:19Z"
+        scene["updated_at"] = "2026-11-30T09:57:19Z"
         scene["overlays"][0]["key"] = '["1C","FAB","ellipse","p1","20260711144049","Z"]'
         scene["overlays"][0]["label"] = "1C_FAB_p1_+Z_2026/07/11_14:40:49"
-        first = load_scene_store(self.path, self.assets)
-        save_scene(self.path, self.assets, first["revision"], scene)
+        scene["overlays"][0]["files"] = {
+            "psd": "1C/1C_20260711144049_+Z_PSD.svg",
+            "octave": "1C/1C_20260711144049_+Z_1-3-Octave.svg",
+        }
+        self.path.write_text(json.dumps({"version": 1, "scenes": [scene]}), encoding="utf-8")
         loaded = load_scene_store(self.path, self.assets)
         overlay = loaded["scenes"][0]["overlays"][0]
         self.assertEqual(overlay["key"],
                          '{"folder":"1C","timestamp":"20260711144049","axis":"Z"}')
         self.assertEqual(overlay["label"], "1C_FAB_+Z_2026/07/11_14:40:49")
+        self.assertNotIn("files", overlay)
+        self.assertNotIn("updated_at", loaded["scenes"][0])
 
     def test_duplicate_names_and_stale_revisions_are_rejected(self):
         first = load_scene_store(self.path, self.assets)

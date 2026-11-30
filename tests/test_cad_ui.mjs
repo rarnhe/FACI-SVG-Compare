@@ -264,7 +264,7 @@ test('SVG legend omits outside-ellipse names and keys use compact test-data iden
   assert.equal(outsideKey,JSON.stringify({
     folder:'1C',timestamp:'20260711144049',axis:'Z',
   }));
-  assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\\.svg/i.test(outsideKey));
+  assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\.svg/i.test(outsideKey));
   assert.equal(svgSelectionKey({...outside,sheet:'SUBFAB',identifier:'another-ellipse'},
     '20260711144049','Z'),outsideKey);
   const later=svgSelectionKey(inside,'20260705101627','Y');
