@@ -1249,8 +1249,8 @@ async function refreshSceneStore() {
 function markSceneSelectionChanged() {
   if(restoringSavedScene) return;
   activeSceneId=null;
-  sceneOperationLabel.textContent='鼠标操作提示';
-  sceneOperationLabel.title='鼠标操作提示';
+  sceneOperationLabel.textContent='滚轮缩放·右键拖动平移·左键拖动旋转';
+  sceneOperationLabel.title='滚轮缩放·右键拖动平移·左键拖动旋转';
   renderSceneTree();
 }
 

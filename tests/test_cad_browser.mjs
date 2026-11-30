@@ -772,11 +772,11 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     await toggle.click();
     await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===4);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
-    assert.equal(await page.locator('#cad-operation-label').textContent(),'鼠标操作提示',
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'adding a legend item exits the saved-scene label');
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
-    assert.equal(await page.locator('#cad-operation-label').textContent(),'鼠标操作提示',
+    assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'removing a legend item restores the mouse-operation hint');
     assert.equal(await page.locator('#psd-overlays img').count(),3);
     assert.equal(await page.locator('#octave-overlays img').count(),3);

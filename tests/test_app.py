@@ -116,7 +116,7 @@ class TestStaticFrontend(unittest.TestCase):
 
     def test_operation_labels_are_plain_black_and_each_layer_has_own_breadcrumb(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("鼠标操作提示"),1)
+        self.assertEqual(html.count("滚轮缩放·右键拖动平移·左键拖动旋转"),1)
         self.assertIn("width:max-content",html)
         self.assertIn("flex:0 1 auto",html)
         for attr in ('id="fab-selected-info"', 'id="subfab-selected-info"',
@@ -285,7 +285,7 @@ class TestStaticFrontend(unittest.TestCase):
                      'id="scene-tree-window"', 'role="tree"',
                      'id="scene-save-backdrop"', 'placeholder="设置待保存场景名"',
                      '#cad-toolbar', '.scene-trigger', '#scene-tree-window',
-                     '>★</button>', '>☆</button>', '鼠标操作提示',
+                     '>★</button>', '>☆</button>', '滚轮缩放·右键拖动平移·左键拖动旋转',
                      'width:max-content', 'flex:0 1 auto'):
             self.assertIn(item,html)
         self.assertNotIn('<span>场景</span>',html)
