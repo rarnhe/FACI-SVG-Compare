@@ -293,8 +293,8 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn('id="scene-save-title"',html)
         for item in ("captureSceneView()", "restoreSceneView(view)",
                      "captureSceneOverlays()", "restoreSceneOverlays(scene)",
-                     "picture-bounds-normalized-v1", "sceneAssetPath(entry.sourcePair.psd)",
-                     "sceneOperationLabel.textContent=name", "method:'POST'",
+                     "picture-bounds-normalized-v1", "style:{...entry.style}",
+                     "sceneOperationLabel.textContent=saved?.name??name", "method:'POST'",
                      "markSceneSelectionChanged()"):
             self.assertIn(item,viewer)
         self.assertIn("class SceneStoreHandler",server)
@@ -304,6 +304,14 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("VERSION =",store)
         self.assertNotIn('"csvFiles":',store)
         self.assertNotIn('"workbook": workbook',store)
+        self.assertIn('"updated_at": now',store)
+        self.assertIn("_selection_key(overlay.get(\"key\"))",store)
+        self.assertIn("svg_selection_key(catalog, date, axis)",server)
+        self.assertIn("svg_legend_name(catalog, date, axis)",server)
+        self.assertIn("self._catalog_index()",server)
+        self.assertNotIn("allow_legacy",store)
+        self.assertNotIn('"label":',store)
+        self.assertNotIn("sceneAssetPath(",viewer)
         self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
 
 

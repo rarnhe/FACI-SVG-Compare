@@ -1,13 +1,11 @@
-"""Validation and durable persistence tests for XLSX-named scene sidecars."""
+"""Strict schema validation and create-or-update persistence for XLSX scene sidecars."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scene_store import (
-    SceneAlreadyExists, SceneStoreConflict, SceneStoreError,
-    load_scene_store, save_scene,
-)
+from scene_store import SceneStoreConflict, SceneStoreError, load_scene_store, save_scene
 
 
 class TestSceneStore(unittest.TestCase):
@@ -36,12 +34,7 @@ class TestSceneStore(unittest.TestCase):
                 "zoom": 1.25,
             },
             "overlays": [{
-                "key": '["BODYv2","Fab","rectangle","R_Cube","20260704101627","X"]',
-                "label": "BODYv2_Fab_R_Cube_+X_2026/07/04_10:16:27",
-                "files": {
-                    "psd": "BODYv2/R_Cube_20260704101627_+X_PSD.svg",
-                    "octave": "BODYv2/R_Cube_20260704101627_+X_1-3-Octave.svg",
-                },
+                "key": '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}',
                 "style": {"color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5"},
             }],
         }
@@ -59,79 +52,169 @@ class TestSceneStore(unittest.TestCase):
         self.assertEqual(list(document), ["scenes"])
         self.assertEqual(len(document["scenes"]), 1)
         self.assertEqual(saved["scenes"], document["scenes"])
+        self.assertEqual(saved["scenes"][0]["updated_at"], saved["scenes"][0]["created_at"])
 
-    def test_scene_round_trip_has_only_nonredundant_fields(self):
+    def test_scene_round_trip_persists_only_key_and_style_for_each_overlay(self):
         empty = load_scene_store(self.path, self.assets)
         saved = save_scene(self.path, self.assets, empty["revision"], self.scene())
         scene = saved["scenes"][0]
+        overlay = scene["overlays"][0]
         self.assertEqual(scene["name"], "Fab scene")
-        self.assertEqual(scene["overlays"][0]["style"], {
+        self.assertTrue(scene["created_at"])
+        self.assertEqual(scene["updated_at"], scene["created_at"])
+        self.assertEqual(overlay["key"],
+                         '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}')
+        self.assertEqual(list(overlay), ["key", "style"])
+        self.assertEqual(overlay["style"], {
             "color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5",
         })
-        self.assertEqual(scene["overlays"][0]["files"]["psd"],
-                         "BODYv2/R_Cube_20260704101627_+X_PSD.svg")
         self.assertEqual(scene["view"]["target"], [0.1, -0.2, 0.0])
-        self.assertNotIn("version", json.loads(self.path.read_text(encoding="utf-8")))
-        self.assertNotIn("workbook", scene)
-        self.assertNotIn("csvFiles", scene["overlays"][0])
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(document), ["scenes"])
         self.assertEqual(load_scene_store(self.path, self.assets), saved)
 
-    def test_incremental_save_appends_to_existing_workbook_sidecar(self):
+    def test_outside_ellipse_key_has_match_equal_to_folder_and_no_label(self):
+        scene = self.scene("Outside ellipse")
+        scene["overlays"][0]["key"] = (
+            '{"folder":"1C","match":"1C","timestamp":"20260711144049","axis":"Z"}'
+        )
+        first = load_scene_store(self.path, self.assets)
+        saved = save_scene(self.path, self.assets, first["revision"], scene)
+        overlay = saved["scenes"][0]["overlays"][0]
+        self.assertEqual(json.loads(overlay["key"]), {
+            "folder": "1C", "match": "1C", "timestamp": "20260711144049", "axis": "Z",
+        })
+        self.assertEqual(list(overlay), ["key", "style"])
+        self.assertNotIn("p1", overlay["key"])
+        self.assertNotIn("FAB", overlay["key"])
+        self.assertNotIn("ellipse", overlay["key"].lower())
+
+    def test_incremental_save_appends_new_scenes_with_timestamps(self):
         first = load_scene_store(self.path, self.assets)
         saved_first = save_scene(self.path, self.assets, first["revision"], self.scene("Fab"))
         saved_second = save_scene(
             self.path, self.assets, saved_first["revision"], self.scene("Subfab")
         )
         self.assertEqual([item["name"] for item in saved_second["scenes"]], ["Fab", "Subfab"])
+        for scene in saved_second["scenes"]:
+            self.assertTrue(scene["created_at"])
+            self.assertTrue(scene["updated_at"])
+            self.assertEqual(scene["updated_at"], scene["created_at"])
+            for overlay in scene["overlays"]:
+                self.assertEqual(list(overlay), ["key", "style"])
         self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))["scenes"]), 2)
 
-    def test_legacy_application_fields_are_removed_on_next_save(self):
+    def test_duplicate_name_updates_existing_scene_case_insensitively(self):
+        first_time = "2026-11-30T10:00:00Z"
+        update_time = "2026-11-30T10:05:00Z"
+        with patch("scene_store._now", side_effect=[first_time, update_time]):
+            empty = load_scene_store(self.path, self.assets)
+            created = save_scene(self.path, self.assets, empty["revision"], self.scene())
+            original = created["scenes"][0]
+            replacement = self.scene("  fab SCENE ")
+            replacement["view"]["zoom"] = 2.0
+            updated = save_scene(
+                self.path, self.assets, created["revision"], replacement
+            )
+
+        self.assertEqual(len(updated["scenes"]), 1)
+        result = updated["scenes"][0]
+        self.assertEqual(result["name"], "Fab scene")
+        self.assertEqual(result["id"], original["id"])
+        self.assertEqual(result["created_at"], first_time)
+        self.assertEqual(result["updated_at"], update_time)
+        self.assertEqual(result["view"]["zoom"], 2.0)
+        disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(len(disk["scenes"]), 1)
+        self.assertEqual(disk["scenes"][0]["updated_at"], update_time)
+
+    def test_current_sidecar_without_updated_at_remains_compatible(self):
         first = load_scene_store(self.path, self.assets)
-        save_scene(self.path, self.assets, first["revision"], self.scene())
-        legacy = json.loads(self.path.read_text(encoding="utf-8"))
-        legacy["version"] = 1
-        legacy["scenes"][0]["workbook"] = "luoD.xlsx"
-        legacy["scenes"][0]["overlays"][0]["csvFiles"] = [
-            {"name": "redundant.csv", "path": "BODYv2/redundant.csv"}
-        ]
+        created = save_scene(self.path, self.assets, first["revision"], self.scene())
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+        document["scenes"][0].pop("updated_at")
+        self.path.write_text(json.dumps(document), encoding="utf-8")
+
+        loaded = load_scene_store(self.path, self.assets)
+        self.assertEqual(loaded["scenes"][0]["updated_at"],
+                         loaded["scenes"][0]["created_at"])
+        self.assertEqual(loaded["scenes"][0]["id"], created["scenes"][0]["id"])
+        saved = save_scene(self.path, self.assets, loaded["revision"], self.scene("Second"))
+        disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["scenes"][0]["updated_at"], disk["scenes"][0]["created_at"])
+        self.assertTrue(disk["scenes"][1]["updated_at"])
+        self.assertEqual(len(saved["scenes"]), 2)
+
+    def test_legacy_sidecar_is_replaced_instead_of_migrated(self):
+        legacy = {
+            "version": 1,
+            "scenes": [{
+                "id": "00000000-0000-0000-0000-000000000001",
+                "created_at": "2026-11-30T09:57:19Z",
+                "updated_at": "2026-11-30T09:57:19Z",
+                "name": "Old scene",
+                "view": self.scene()["view"],
+                "overlays": [{
+                    "key": '["1C","FAB","ellipse","p1","20260711144049","Z"]',
+                    "label": "1C_FAB_p1_+Z_2026/07/11_14:40:49",
+                    "files": {
+                        "psd": "1C/1C_20260711144049_+Z_PSD.svg",
+                        "octave": "1C/1C_20260711144049_+Z_1-3-Octave.svg",
+                    },
+                    "style": {"color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5"},
+                }],
+            }],
+        }
         self.path.write_text(json.dumps(legacy), encoding="utf-8")
         loaded = load_scene_store(self.path, self.assets)
-        self.assertNotIn("workbook", loaded["scenes"][0])
-        self.assertNotIn("csvFiles", loaded["scenes"][0]["overlays"][0])
-        saved_again = save_scene(
-            self.path, self.assets, loaded["revision"], self.scene("Second")
-        )
-        document = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(list(document), ["scenes"])
-        self.assertEqual(len(saved_again["scenes"]), 2)
-        self.assertNotIn("workbook", document["scenes"][0])
-        self.assertNotIn("csvFiles", document["scenes"][0]["overlays"][0])
+        self.assertEqual(loaded["scenes"], [])
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"scenes": []})
+
+    def test_json_with_label_even_without_version_is_replaced(self):
+        old = {
+            "scenes": [{
+                "id": "00000000-0000-0000-0000-000000000001",
+                "created_at": "2026-11-30T09:57:19Z",
+                "name": "Old scene",
+                "view": self.scene()["view"],
+                "overlays": [{
+                    "key": '{"folder":"1C","match":"1C","timestamp":"20260711144049","axis":"Z"}',
+                    "label": "1C_FAB_+Z_2026/07/11_14:40:49",
+                    "style": {"color": "#4DAF4A", "lineWidth": 3, "lineStyle": "8 5"},
+                }],
+            }],
+        }
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.assertEqual(load_scene_store(self.path, self.assets)["scenes"], [])
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"scenes": []})
+
+    def test_corrupt_json_is_replaced_with_empty_current_format(self):
+        self.path.write_text("{broken", encoding="utf-8")
+        loaded = load_scene_store(self.path, self.assets)
+        self.assertEqual(loaded["scenes"], [])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '{\n  "scenes": []\n}\n')
 
     def test_duplicate_names_and_stale_revisions_are_rejected(self):
         first = load_scene_store(self.path, self.assets)
         saved = save_scene(self.path, self.assets, first["revision"], self.scene())
-        with self.assertRaises(SceneAlreadyExists):
-            save_scene(self.path, self.assets, saved["revision"], self.scene("fab SCENE"))
+        replacement = self.scene("FAB SCENE")
+        updated = save_scene(self.path, self.assets, saved["revision"], replacement)
+        self.assertEqual(len(updated["scenes"]), 1)
         with self.assertRaises(SceneStoreConflict):
             save_scene(self.path, self.assets, first["revision"], self.scene("Second"))
 
-    def test_path_traversal_wrong_pair_and_missing_assets_are_rejected(self):
-        for path in ("../secret_PSD.svg", "/tmp/file_PSD.svg", "BODYv2\\evil_PSD.svg",
-                     "BODYv2/missing_PSD.svg"):
-            with self.subTest(path=path):
-                scene = self.scene()
-                scene["overlays"][0]["files"]["psd"] = path
-                with self.assertRaises(SceneStoreError):
-                    save_scene(self.path, self.assets,
-                               load_scene_store(self.path, self.assets)["revision"], scene)
-        scene = self.scene()
-        scene["overlays"][0]["files"]["octave"] = "BODYv2/R_Cube_20260704101627_+X_PSD.svg"
-        with self.assertRaisesRegex(SceneStoreError, "1-3-Octave"):
-            save_scene(self.path, self.assets,
-                       load_scene_store(self.path, self.assets)["revision"], scene)
-
-    def test_invalid_view_style_and_duplicate_overlay_are_rejected(self):
+    def test_invalid_keys_views_styles_and_duplicate_overlays_are_rejected(self):
         cases = []
+        for key in [
+            '{"folder":"../BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"X"}',
+            '{"folder":"BODYv2","timestamp":"20260704101627","axis":"X"}',
+            '{"folder":"BODYv2","match":"","timestamp":"20260704101627","axis":"X"}',
+            '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260230000000","axis":"X"}',
+            '{"folder":"BODYv2","match":"R_Cube","timestamp":"20260704101627","axis":"Q"}',
+        ]:
+            bad = self.scene()
+            bad["overlays"][0]["key"] = key
+            cases.append(bad)
         bad = self.scene()
         bad["view"]["zoom"] = float("nan")
         cases.append(bad)
@@ -146,12 +229,6 @@ class TestSceneStore(unittest.TestCase):
                 with self.assertRaises(SceneStoreError):
                     save_scene(self.path, self.assets,
                                load_scene_store(self.path, self.assets)["revision"], scene)
-
-    def test_corrupt_store_is_not_silently_overwritten(self):
-        self.path.write_text("{broken", encoding="utf-8")
-        with self.assertRaises(SceneStoreError):
-            load_scene_store(self.path, self.assets)
-        self.assertEqual(self.path.read_text(encoding="utf-8"), "{broken")
 
 
 if __name__ == "__main__":

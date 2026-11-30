@@ -249,20 +249,29 @@ test('SVG markup recolor runs on browser XML nodes without creating painted back
 });
 
 
-test('SVG legend appends formatted date but preserves raw selection identity',()=>{
+test('SVG legend omits outside-ellipse names and keys use compact test-data identity',()=>{
   const inside={folder:'BODYv2',sheet:'fab',target_kind:'rectangle',
-    identifier:'20260704_SCN_B1',ellipse:'测点名称'};
+    identifier:'20260704_SCN_B1',search_identifier:'20260704_SCN_B1',ellipse:'测点名称'};
   assert.equal(svgLegendName(inside,'Y','20260704101627'),'BODYv2_fab_20260704_SCN_B1_+Y_2026/07/04_10:16:27');
-  const outside={folder:'BODYv2',sheet:'subfab',target_kind:'ellipse',
-    identifier:'测点名称'};
-  assert.equal(svgLegendName(outside,'Z','20261128161422'),'BODYv2_subfab_测点名称_+Z_2026/11/28_16:14:22');
-  const key1=svgSelectionKey(inside,'20260704101627','Y');
-  const key2=svgSelectionKey(inside,'20260705101627','Y');
-  assert.notEqual(key1,key2);
-  assert.equal(svgSelectionKey(inside,'20260704101627','Y'),key1);
-  const map=new Map([[key1,{}]]);
-  assert.equal(canAddOverlay(map,new Set(),key2),true);
-  assert.equal(canAddOverlay(map,new Set(),key1),false);
+  const outside={folder:'1C',sheet:'FAB',target_kind:'ellipse',
+    identifier:'p1',search_identifier:'1C'};
+  assert.equal(svgLegendName(outside,'Z','20260711144049'),'1C_FAB_+Z_2026/07/11_14:40:49');
+  const rectangleKey=svgSelectionKey(inside,'20260704101627','Y');
+  assert.equal(rectangleKey,JSON.stringify({
+    folder:'BODYv2',match:'20260704_SCN_B1',timestamp:'20260704101627',axis:'Y',
+  }));
+  const outsideKey=svgSelectionKey(outside,'20260711144049','Z');
+  assert.equal(outsideKey,JSON.stringify({
+    folder:'1C',match:'1C',timestamp:'20260711144049',axis:'Z',
+  }));
+  assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\.svg/i.test(outsideKey));
+  assert.equal(svgSelectionKey({...outside,sheet:'SUBFAB',identifier:'another-ellipse'},
+    '20260711144049','Z'),outsideKey);
+  const later=svgSelectionKey(inside,'20260705101627','Y');
+  assert.notEqual(rectangleKey,later);
+  const map=new Map([[rectangleKey,{}]]);
+  assert.equal(canAddOverlay(map,new Set(),later),true);
+  assert.equal(canAddOverlay(map,new Set(),rectangleKey),false);
 });
 
 test('cuboid uses 93% normal opacity and 100% selected opacity',()=>{

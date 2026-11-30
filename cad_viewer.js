@@ -1214,17 +1214,6 @@ const sceneNameInput=document.getElementById('scene-name-input');
 const sceneSaveError=document.getElementById('scene-save-error');
 const sceneSaveConfirm=document.getElementById('scene-save-confirm');
 
-function sceneAssetPath(urlValue) {
-  const url=new URL(urlValue,window.location.href);
-  const root=new URL('./assets/',window.location.href);
-  if(url.origin!==root.origin || !url.pathname.startsWith(root.pathname))
-    throw new Error('场景只能引用当前 assets 目录中的文件');
-  const parts=url.pathname.slice(root.pathname.length).split('/').map(part=>decodeURIComponent(part));
-  if(!parts.length || parts.some(part=>!part || part==='.' || part==='..' || /[\\/\0]/.test(part)))
-    throw new Error('场景资源路径无效');
-  return parts.join('/');
-}
-
 function sceneAssetUrl(path) {
   if(typeof path!=='string' || !path || path.includes('\\') || path.includes('\0'))
     throw new Error('场景资源路径无效');
@@ -1379,11 +1368,6 @@ function captureSceneOverlays() {
     if(entry.saving) throw new Error('请等待 SVG 样式调整完成后再保存场景');
     return {
       key,
-      label:entry.legend?.textContent||key,
-      files:{
-        psd:sceneAssetPath(entry.sourcePair.psd),
-        octave:sceneAssetPath(entry.sourcePair.octave),
-      },
       style:{...entry.style},
     };
   });
@@ -1393,6 +1377,8 @@ async function prepareSceneOverlays(scene) {
   const prepared=[];
   try {
     for(const saved of scene.overlays||[]) {
+      if(!saved.label||!saved.files?.psd||!saved.files?.octave)
+        throw new Error('无法根据当前 XLSX 和 assets 重新检索场景对应的图例及 SVG 文件');
       const pair={
         psd:sceneAssetUrl(saved.files.psd),
         octave:sceneAssetUrl(saved.files.octave),
@@ -1517,10 +1503,11 @@ async function persistCurrentScene() {
     }
     sceneStoreRevision=result.revision;
     sceneStoreScenes=result.scenes;
-    const saved=sceneStoreScenes[sceneStoreScenes.length-1];
+    const saved=sceneStoreScenes.find(item=>
+      item.name.trim().toLowerCase()===name.toLowerCase());
     activeSceneId=saved?.id??null;
-    sceneOperationLabel.textContent=name;
-    sceneOperationLabel.title=name;
+    sceneOperationLabel.textContent=saved?.name??name;
+    sceneOperationLabel.title=saved?.name??name;
     renderSceneTree();
     sceneSaveBackdrop.hidden=true;
     sceneSaveError.textContent='';

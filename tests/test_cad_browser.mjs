@@ -494,7 +494,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       },{i,name});
       await page.mouse.click(pos.x,pos.y,{button});
     }
-    async function choose(i,name,dates,date,axis,label,count){
+    async function choose(i,name,dates,date,axis,label,count,alreadySelected=false){
       const stage=page.locator(i?'#subfab-stage':'#fab-stage');
       const menu=stage.locator('.cad-context-menu');
       await clickShape(i,name);
@@ -504,13 +504,19 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       assert.deepEqual(await menu.locator('button[data-timestamp]').evaluateAll(els=>els.map(e=>e.dataset.timestamp)),dates);
       await menu.getByRole('menuitem',{name:new RegExp(formatDate(date))}).click();
       const axisItem=stage.locator('.cad-submenu').getByRole('menuitemcheckbox',{name:axis,exact:true});
-      assert.equal(await axisItem.getAttribute('aria-checked'),'false');
+      assert.equal(await axisItem.getAttribute('aria-checked'),String(alreadySelected));
       await axisItem.click();
-      await page.waitForFunction(({label,count})=>
-        document.querySelectorAll('#psd-overlays img').length===count &&
-        document.querySelectorAll('#octave-overlays img').length===count &&
-        document.getElementById('reference-log').textContent.includes(label),{label,count});
-      await page.waitForFunction(el=>el.getAttribute('aria-checked')==='true',await axisItem.elementHandle());
+      if(label) {
+        await page.waitForFunction(({label,count})=>
+          document.querySelectorAll('#psd-overlays img').length===count &&
+          document.querySelectorAll('#octave-overlays img').length===count &&
+          document.getElementById('reference-log').textContent.includes(label),{label,count});
+      } else {
+        await page.waitForFunction(({count})=>
+          document.querySelectorAll('#psd-overlays img').length===count &&
+          document.querySelectorAll('#octave-overlays img').length===count,{count});
+      }
+      assert.equal(await axisItem.getAttribute('aria-checked'),String(!alreadySelected));
       const expectedNote=name==='Inside'?'第一条说明':name==='Partial'?'局部测点':'';
       const panels=await stage.evaluate(el=>{
         const p=el.querySelector('.cad-submenu'),d=el.querySelector('.cad-axis-description');
@@ -542,8 +548,11 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(catalog.status(),200);
     assert.deepEqual((await catalog.json()).time_descriptions,{});
     assert.equal((await page.request.post(route)).status(),405);
-    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_Outside_+Y_2026/07/05_10:16:27',3);
-    await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z','BODYv2_Sheet2_R_Cube_+Z_2026/07/06_10:16:27',4);
+    await choose(0,'Outside',['20260705101627'],'20260705101627','Y','BODYv2_Sheet1_+Y_2026/07/05_10:16:27',3);
+    // The sheet is absent from the selection identity. Selecting the same
+    // test pair through Subfab toggles the existing shared overlay off.
+    await choose(1,'Partial',['20260704101627','20260706101627'],'20260706101627','Z',null,2,true);
+    // The same compact key is already selected from Fab, so Subfab toggles it off.
     const unchanged=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
     assert.match(unchanged.layers[0].objects[outsideIndex].alt_text.description,/20250101000000-过期/);
     assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
@@ -554,7 +563,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const legend=page.locator('.reference-log-line').first();
     const menu=page.locator('#legend-context-menu');
     assert.deepEqual(await page.locator('.reference-log-line').evaluateAll(els=>els.map(el=>getComputedStyle(el).color)),
-      ['rgb(228, 26, 28)','rgb(255, 127, 0)','rgb(214, 168, 0)','rgb(77, 175, 74)']);
+      ['rgb(228, 26, 28)','rgb(214, 168, 0)']);
     const markup=()=>page.locator('#psd-overlays img').first().evaluate(async el=>await (await fetch(el.src)).text());
     const initial=await markup();
     assert.ok(initial.includes('#E41A1C'));
@@ -604,8 +613,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     for(const d of downloads) assert.equal(await d.failure(),null);
     await legend.click({button:'right'});
     await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
-    assert.equal(await page.locator('#octave-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
+    assert.equal(await page.locator('#octave-overlays img').count(),1);
 
     // Save a complete named scene: selected PSD/Octave pairs, their styles,
     // CSV companions, and the shared CAD camera in picture-relative space.
@@ -651,21 +660,79 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       return data.scenes.some(scene=>scene.name==='现场巡检');
     });
     await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
-    const savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    let savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
     assert.equal(savedStore.filename,'geometry.json');
-    assert.equal(savedStore.scenes[0].overlays[0].downloadFiles.length,2,
-      'CSV download companions are derived from the current XLSX and asset folder');
+    assert.equal(savedStore.scenes[0].overlays[0].downloadFiles.length,0,
+      'CSV companions are resolved from the selected key without being persisted');
+    assert.ok(savedStore.scenes[0].overlays[0].files.psd.endsWith(
+      'BODYv2_20260705101627_+Y_PSD.svg'));
+    assert.ok(savedStore.scenes[0].overlays[0].files.octave.endsWith(
+      'BODYv2_20260705101627_+Y_1-3-Octave.svg'));
+    assert.equal(savedStore.scenes[0].overlays[0].label,
+      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
+      'the display label is reconstructed from the current CAD catalog');
+    const originalScene=savedStore.scenes[0];
+    assert.ok(originalScene.created_at);
+    assert.ok(originalScene.updated_at);
+
+    // Saving a second scene and then reusing the first name updates the first
+    // scene in place instead of appending a duplicate.
+    await page.locator('#scene-save-trigger').click();
+    await sceneInput.fill('另一个场景');
+    await sceneInput.press('Enter');
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.length===2;
+    });
+    const twoScenes=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    const secondScene=twoScenes.scenes.find(item=>item.name==='另一个场景');
+    assert.ok(secondScene);
+
+    await page.locator('#scene-save-trigger').click();
+    await sceneInput.fill(' 现场巡检 ');
+    await sceneInput.press('Enter');
+    await page.locator('#scene-save-backdrop').waitFor({state:'hidden'});
+    await page.waitForFunction(async()=>{
+      const data=await (await fetch('./scenes.json',{cache:'no-store'})).json();
+      return data.scenes.length===2 &&
+        data.scenes.some(scene=>scene.name==='现场巡检' && scene.updated_at);
+    });
+    savedStore=await (await page.request.get(fixture.base+'/viewer/scenes.json')).json();
+    assert.equal(savedStore.scenes.length,2);
+    const updatedScene=savedStore.scenes.find(item=>item.name==='现场巡检');
+    assert.equal(updatedScene.id,originalScene.id);
+    assert.equal(updatedScene.created_at,originalScene.created_at);
+    assert.ok(updatedScene.updated_at);
+    assert.equal(savedStore.scenes.find(item=>item.name==='另一个场景').id,secondScene.id);
+
     const sidecarDisk=await (await page.request.get(fixture.base+'/test-scene-disk')).json();
     assert.equal(sidecarDisk.exists,true);
     assert.equal(sidecarDisk.name,'geometry.json');
     assert.deepEqual(Object.keys(sidecarDisk.document),['scenes']);
-    const savedScene=sidecarDisk.document.scenes[0];
+    assert.equal(sidecarDisk.document.scenes.length,2);
+    const savedScene=sidecarDisk.document.scenes.find(item=>item.name==='现场巡检');
     assert.ok(!('version' in sidecarDisk.document));
     assert.ok(!('workbook' in savedScene));
-    assert.equal(savedScene.overlays.length,3);
+    assert.ok(savedScene.updated_at);
+    assert.equal(savedScene.updated_at,updatedScene.updated_at);
+    assert.equal(savedScene.overlays.length,1);
     assert.deepEqual(savedScene.overlays[0].style,
       {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
-    assert.ok(!('csvFiles' in savedScene.overlays[0]));
+    for(const overlay of savedScene.overlays) {
+      assert.deepEqual(Object.keys(overlay),['key','style']);
+      const identity=JSON.parse(overlay.key);
+      assert.ok(!('sheet' in identity));
+      assert.ok(!('target_kind' in identity));
+      assert.ok(!('identifier' in identity));
+      assert.ok(!/FAB|SUBFAB|rectangle|ellipse|\.svg/i.test(overlay.key));
+      assert.ok(!('updated_at' in overlay));
+    }
+    const outsideSaved=savedScene.overlays[0];
+    assert.deepEqual(JSON.parse(outsideSaved.key),{
+      folder:'BODYv2',match:'BODYv2',timestamp:'20260705101627',axis:'Y',
+    });
+    assert.ok(!('label' in outsideSaved));
     assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
     assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
     assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
@@ -681,7 +748,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     });
     await sceneLegend.click({button:'right'});
     await menu.getByRole('menuitem',{name:'关闭',exact:true}).click();
-    assert.equal(await page.locator('#psd-overlays img').count(),2);
+    assert.equal(await page.locator('#psd-overlays img').count(),0);
     await page.locator('#scene-list-trigger').click();
     const treeWindow=page.locator('#scene-tree-window');
     await treeWindow.waitFor({state:'visible'});
@@ -697,7 +764,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       movedTree.y+movedTree.height<=paneBounds.y+paneBounds.height+1,
       JSON.stringify({paneBounds,movedTree}));
     await treeWindow.getByRole('treeitem',{name:'现场巡检'}).click();
-    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===3 &&
+    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===1 &&
       document.getElementById('cad-operation-label').textContent==='现场巡检');
     const restoredCamera=await cameraState();
     for(const key of ['position','target','quaternion','up'])
@@ -706,6 +773,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     near(restoredCamera.zoom,expectedCamera.zoom,'restored relative CAD zoom');
     assert.equal(await page.locator('.reference-log-line').first().evaluate(el=>getComputedStyle(el).color),
       'rgb(152, 78, 163)');
+    assert.equal(await page.locator('.reference-log-line').first().textContent(),
+      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
+      'restoration rebuilds the legend label from the catalog rather than JSON');
     const restoredSceneMarkup=await markup();
     assert.ok(restoredSceneMarkup.includes('#984EA3'));
     assert.match(restoredSceneMarkup,/stroke-width:\s*3/);
@@ -770,7 +840,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const toggle=stage.locator('.cad-submenu').getByRole('menuitemcheckbox',{name:'X',exact:true});
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     await toggle.click();
-    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===4);
+    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===2);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
     assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'adding a legend item exits the saved-scene label');
@@ -778,15 +848,15 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'removing a legend item restores the mouse-operation hint');
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
-    assert.equal(await page.locator('#octave-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
+    assert.equal(await page.locator('#octave-overlays img').count(),1);
     await page.keyboard.press('Escape');
     assert.equal(await stage.locator('.cad-axis-description').isVisible(),false);
     // Read-only SVG browsing must not reload the browser or erase
     // its selected overlays. Wait through an actual completed status poll.
     await page.waitForResponse(res=>res.url().endsWith('/viewer/workbook-status.json')&&res.ok(),{timeout:10000});
     assert.equal(workbookNavigations,0,'read-only browsing must not reload the page');
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
     assert.deepEqual(await (await page.request.get(fixture.base+'/test-workbook-disk')).json(),beforeDisk);
     const editUrl=fixture.base+'/test-workbook-edit';
     const oldManifest=await (await page.request.get(fixture.base+'/viewer/cad-layout.json')).json();
@@ -890,7 +960,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       return layers[0].hoverable[0]===window.__meshBeforeNotes;
     }),true,'description-only updates do not rebuild the CAD scene');
     assert.equal(await page.evaluate(async()=> (await import('/viewer/cad_viewer.js')).layers[0].camera.zoom),beforeView.zoom);
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
     const beforeCorrupt=workbookNavigations;
     await page.request.post(editUrl+'?action=corrupt');
     await page.locator('#workbook-reload-warning').waitFor({state:'visible',timeout:10000});

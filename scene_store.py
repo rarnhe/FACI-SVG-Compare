@@ -16,7 +16,6 @@ MAX_STORE_BYTES = 4 * 1024 * 1024
 MAX_SCENES = 500
 MAX_OVERLAYS = 256
 MAX_NAME_LENGTH = 120
-MAX_LABEL_LENGTH = 1024
 MAX_KEY_LENGTH = 4096
 COLORS = {"#E41A1C", "#FF7F00", "#D6A800", "#4DAF4A",
           "#4F99CF", "#984EA3", "#7E8B96"}
@@ -35,7 +34,7 @@ class SceneStoreConflict(SceneStoreError):
 
 
 class SceneAlreadyExists(SceneStoreConflict):
-    """Scene names are unique, ignoring case and surrounding whitespace."""
+    """Legacy exception retained for compatibility; duplicate names now update in place."""
 
 
 def _now() -> str:
@@ -65,66 +64,87 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _read_document(path: Path) -> tuple[bytes, dict]:
-    """Read a sidecar without creating it; normalize legacy fields in memory."""
+    """Read only the current sidecar schema; replace any nonconforming file."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        raw = _empty_bytes()
+        # A missing sidecar is a valid empty state and remains absent until save.
+        return _empty_bytes(), {"scenes": []}
     except OSError as error:
         raise SceneStoreError(f"无法读取场景文件：{error}") from error
-    if len(raw) > MAX_STORE_BYTES:
-        raise SceneStoreError("场景文件超过 4 MiB 限制")
-    try:
-        document = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise SceneStoreError(f"场景 JSON 格式无效：{error}") from error
-    if not isinstance(document, dict):
-        raise SceneStoreError("场景 JSON 根节点必须是对象")
-    # Accept the previous application-level format once, but all subsequent
-    # writes migrate it to the workbook sidecar schema without version fields.
-    if "version" in document and document.get("version") != 1:
-        raise SceneStoreError("不支持的场景文件版本")
-    scenes = document.get("scenes")
-    if not isinstance(scenes, list) or len(scenes) > MAX_SCENES:
-        raise SceneStoreError("场景列表格式无效或数量超过限制")
-    names, ids, normalized_scenes = set(), set(), []
-    for scene in scenes:
-        normalized = validate_scene(scene, Path("."), check_files=False, stored=True)
-        name_key = normalized["name"].casefold()
-        if name_key in names or normalized["id"] in ids:
-            raise SceneStoreError("场景文件包含重复名称或 ID")
-        names.add(name_key)
-        ids.add(normalized["id"])
-        normalized_scenes.append(normalized)
-    return raw, {"scenes": normalized_scenes}
 
-def _asset_relative(value: object, assets_dir: Path, suffix: str,
-                    *, check_file: bool) -> str:
-    if not isinstance(value, str) or not value or len(value) > 2048:
-        raise SceneStoreError("SVG 资源路径无效")
-    if "\\" in value or "\x00" in value or ":" in value:
-        raise SceneStoreError("资源路径包含非法字符")
-    parts = value.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        raise SceneStoreError("资源路径不允许绝对路径或目录穿越")
-    if not parts[-1].lower().endswith(suffix.lower()):
-        raise SceneStoreError(f"资源文件必须以 {suffix} 结尾")
-    if check_file:
-        base = assets_dir.resolve()
-        target = assets_dir.joinpath(*parts)
-        cursor = assets_dir
-        for part in parts:
-            cursor = cursor / part
-            if cursor.is_symlink():
-                raise SceneStoreError("不允许通过符号链接访问资源")
-        try:
-            resolved = target.resolve(strict=True)
-            resolved.relative_to(base)
-        except (OSError, ValueError) as error:
-            raise SceneStoreError("场景引用的资源不存在或位于 assets 之外") from error
-        if not resolved.is_file():
-            raise SceneStoreError("场景引用的资源不是普通文件")
-    return "/".join(parts)
+    try:
+        if len(raw) > MAX_STORE_BYTES:
+            raise SceneStoreError("场景文件超过 4 MiB 限制")
+        document = json.loads(raw.decode("utf-8"))
+        if not isinstance(document, dict) or set(document) != {"scenes"}:
+            raise SceneStoreError("场景文件必须仅包含 scenes 根字段")
+        scenes = document.get("scenes")
+        if not isinstance(scenes, list) or len(scenes) > MAX_SCENES:
+            raise SceneStoreError("场景列表格式无效或数量超过限制")
+        names, ids, normalized_scenes = set(), set(), []
+        for scene in scenes:
+            normalized = validate_scene(scene, Path("."), check_files=False, stored=True)
+            name_key = normalized["name"].casefold()
+            if name_key in names or normalized["id"] in ids:
+                raise SceneStoreError("场景文件包含重复名称或 ID")
+            names.add(name_key)
+            ids.add(normalized["id"])
+            normalized_scenes.append(normalized)
+        return raw, {"scenes": normalized_scenes}
+    except (UnicodeError, TypeError, ValueError):
+        # Legacy sidecars are not migrated. Replace them with a clean current store.
+        replacement = _empty_bytes()
+        _atomic_write(path, replacement)
+        return replacement, {"scenes": []}
+
+
+def _selection_key(value: object) -> str:
+    if not isinstance(value, str) or not value or len(value) > MAX_KEY_LENGTH:
+        raise SceneStoreError("SVG 选择标识无效")
+    try:
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise SceneStoreError("SVG 选择标识格式无效") from error
+
+    if not isinstance(parsed, dict) or set(parsed) != {
+        "folder", "match", "timestamp", "axis",
+    }:
+        raise SceneStoreError("SVG 选择标识必须包含 folder、match、timestamp 和 axis")
+
+    folder = parsed.get("folder")
+    if (not isinstance(folder, str) or not folder.strip()
+            or folder.strip() in {".", ".."} or len(folder.strip()) > 255
+            or any(char in folder for char in ("/", "\\", ":", "\0"))
+            or any(ord(char) < 32 for char in folder)):
+        raise SceneStoreError("SVG 目录标识无效")
+    match = parsed.get("match")
+    if (not isinstance(match, str) or not match.strip()
+            or len(match) > MAX_KEY_LENGTH
+            or any(ord(char) < 32 for char in match)):
+        raise SceneStoreError("SVG 测点匹配标识无效")
+
+    timestamp = parsed.get("timestamp")
+    if not isinstance(timestamp, str) or not re.fullmatch(r"\d{14}", timestamp):
+        raise SceneStoreError("SVG 时间标识必须为 14 位数字")
+    try:
+        datetime.strptime(timestamp, "%Y%m%d%H%M%S")
+    except ValueError as error:
+        raise SceneStoreError("SVG 时间标识不是有效日期时间") from error
+    axis = parsed.get("axis")
+    if not isinstance(axis, str) or axis.upper() not in {"X", "Y", "Z"}:
+        raise SceneStoreError("SVG 方向标识无效")
+
+    normalized = {
+        "folder": folder.strip(),
+        "match": match.strip(),
+        "timestamp": timestamp,
+        "axis": axis.upper(),
+    }
+    result = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    if len(result) > MAX_KEY_LENGTH:
+        raise SceneStoreError("SVG 选择标识过长")
+    return result
 
 
 def _vector(value: object, size: int, field: str) -> list[float]:
@@ -181,37 +201,32 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
                    stored: bool = False) -> dict:
     if not isinstance(value, dict):
         raise SceneStoreError("场景必须是 JSON 对象")
+    input_fields = {"name", "view", "overlays"}
+    stored_fields = input_fields | {"id", "created_at"}
+    allowed_fields = ({frozenset(stored_fields),
+                       frozenset(stored_fields | {"updated_at"})}
+                      if stored else {frozenset(input_fields)})
+    if frozenset(value) not in allowed_fields:
+        raise SceneStoreError("场景字段不符合当前 JSON 格式")
     name = value.get("name")
     if not isinstance(name, str):
         raise SceneStoreError("场景名称不能为空")
     name = name.strip()
     if not name or len(name) > MAX_NAME_LENGTH or any(ord(c) < 32 for c in name):
         raise SceneStoreError("场景名称不能为空、不能含控制字符且最多 120 个字符")
-    overlays = value.get("overlays", [])
+    overlays = value.get("overlays")
     if not isinstance(overlays, list) or len(overlays) > MAX_OVERLAYS:
         raise SceneStoreError("SVG 选择列表格式无效或数量超过限制")
     normalized_overlays, keys = [], set()
     for overlay in overlays:
-        if not isinstance(overlay, dict):
-            raise SceneStoreError("SVG 选择项格式无效")
-        key, label = overlay.get("key"), overlay.get("label")
-        if not isinstance(key, str) or not key or len(key) > MAX_KEY_LENGTH:
-            raise SceneStoreError("SVG 选择标识无效")
+        if not isinstance(overlay, dict) or set(overlay) != {"key", "style"}:
+            raise SceneStoreError("SVG 选择项只能包含 key 和 style")
+        key = _selection_key(overlay.get("key"))
         if key in keys:
             raise SceneStoreError("场景包含重复的 SVG 选择项")
         keys.add(key)
-        if not isinstance(label, str) or not label or len(label) > MAX_LABEL_LENGTH:
-            raise SceneStoreError("SVG 图例名称无效")
-        files = overlay.get("files")
-        if not isinstance(files, dict):
-            raise SceneStoreError("SVG 成对资源路径缺失")
-        psd = _asset_relative(files.get("psd"), assets_dir, "_PSD.svg", check_file=check_files)
-        octave = _asset_relative(files.get("octave"), assets_dir, "_1-3-Octave.svg", check_file=check_files)
-        if str(Path(psd).parent) != str(Path(octave).parent):
-            raise SceneStoreError("PSD 与倍频程 SVG 必须位于同一目录")
         normalized_overlays.append({
-            "key": key, "label": label,
-            "files": {"psd": psd, "octave": octave},
+            "key": key,
             "style": _style(overlay.get("style")),
         })
     result = {
@@ -226,10 +241,16 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
         except (ValueError, TypeError, AttributeError) as error:
             raise SceneStoreError("场景 ID 无效") from error
         created = value.get("created_at")
-        updated = value.get("updated_at")
-        if not isinstance(created, str) or not isinstance(updated, str):
-            raise SceneStoreError("场景时间戳无效")
-        result.update({"id": scene_id, "created_at": created, "updated_at": updated})
+        if not isinstance(created, str) or not created:
+            raise SceneStoreError("场景创建时间戳无效")
+        updated = value.get("updated_at", created)
+        if not isinstance(updated, str) or not updated:
+            raise SceneStoreError("场景更新时间戳无效")
+        result.update({
+            "id": scene_id,
+            "created_at": created,
+            "updated_at": updated,
+        })
     return result
 
 
@@ -245,21 +266,42 @@ def load_scene_store(path: Path, assets_dir: Path) -> dict:
 
 def save_scene(path: Path, assets_dir: Path, expected_revision: object,
                scene_value: object) -> dict:
-    """Append one uniquely named scene, using an atomic revision-checked write."""
+    """Create a scene or update the existing scene with the same normalized name."""
     with _LOCK:
         raw, document = _read_document(path)
         current_revision = sha256(raw).hexdigest()
         if not isinstance(expected_revision, str) or expected_revision != current_revision:
             raise SceneStoreConflict("场景列表已被其他操作更新，请重新载入后再保存")
-        if len(document["scenes"]) >= MAX_SCENES:
-            raise SceneStoreError("场景数量已达到 500 个上限")
+
         scene = validate_scene(scene_value, assets_dir, check_files=True)
-        if any(item["name"].casefold() == scene["name"].casefold()
-               for item in document["scenes"]):
-            raise SceneAlreadyExists("同名场景已经存在，请更换名称")
+        scenes = list(document["scenes"])
+        existing_index = next(
+            (index for index, item in enumerate(scenes)
+             if item["name"].casefold() == scene["name"].casefold()),
+            None,
+        )
         now = _now()
-        scene.update({"id": str(uuid.uuid4()), "created_at": now, "updated_at": now})
-        updated = {"scenes": [*document["scenes"], scene]}
+        if existing_index is None:
+            if len(scenes) >= MAX_SCENES:
+                raise SceneStoreError("场景数量已达到 500 个上限")
+            scene.update({
+                "id": str(uuid.uuid4()),
+                "created_at": now,
+                "updated_at": now,
+            })
+            scenes.append(scene)
+        else:
+            existing = scenes[existing_index]
+            # Keep the original identity and display name; replace its saved state.
+            scene["name"] = existing["name"]
+            scene.update({
+                "id": existing["id"],
+                "created_at": existing["created_at"],
+                "updated_at": now,
+            })
+            scenes[existing_index] = scene
+
+        updated = {"scenes": scenes}
         encoded = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(encoded) > MAX_STORE_BYTES:
             raise SceneStoreError("保存后场景文件将超过 4 MiB 限制")

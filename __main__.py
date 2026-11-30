@@ -25,7 +25,7 @@ from bokeh.models import ColumnDataSource, CustomJS, Div
 from bokeh.plotting import figure
 from bokeh.server.server import Server
 from tornado.web import RequestHandler, StaticFileHandler
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 # Both the -m package entry and direct "python __main__.py" remain supported.
 if __package__:
@@ -35,7 +35,7 @@ if __package__:
     )
     from .cad_validation import validate_sheet_collisions
     from .cad_service import build_cad_manifest, extract_embedded_image
-    from .cad_svg_catalog import build_ellipse_svg_catalog
+    from .cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key, svg_legend_name
     from .scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 else:
     from xlsx_spatial import (
@@ -44,7 +44,7 @@ else:
     )
     from cad_validation import validate_sheet_collisions
     from cad_service import build_cad_manifest, extract_embedded_image
-    from cad_svg_catalog import build_ellipse_svg_catalog
+    from cad_svg_catalog import build_ellipse_svg_catalog, svg_selection_key, svg_legend_name
     from scene_store import (SceneStoreError, SceneStoreConflict, load_scene_store, save_scene)
 
 HOST = "127.0.0.1"
@@ -155,46 +155,63 @@ class SceneStoreHandler(RequestHandler):
             raise SceneStoreError("工作簿必须位于 assets 根目录")
         return resolved.with_suffix(".json")
 
+    def _catalog_index(self):
+        """Resolve compact scene keys to current SVG pairs and CSV companions."""
+        resolved = {}
+        sheets = self.state.get("sheets") or []
+
+        def relative_asset(url):
+            path = urlsplit(url).path
+            prefix = "/viewer/assets/"
+            if not path.startswith(prefix):
+                return None
+            value = unquote(path[len(prefix):])
+            parts = value.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                return None
+            return value
+
+        for layer_index, sheet in enumerate(sheets):
+            for object_index, obj in enumerate(sheet.get("objects", [])):
+                if obj.get("type") != "shape" or obj.get("shape_kind") != "ellipse":
+                    continue
+                try:
+                    catalog = build_ellipse_svg_catalog(
+                        self.asset_dir, sheets, layer_index, object_index,
+                    )
+                except (ValueError, OSError, KeyError, IndexError):
+                    continue
+                for date, axes in catalog.get("pairs", {}).items():
+                    for axis, pair in axes.items():
+                        key = svg_selection_key(catalog, date, axis)
+                        psd = relative_asset(pair.get("psd", ""))
+                        octave = relative_asset(pair.get("octave", ""))
+                        if not psd or not octave:
+                            continue
+                        resolved.setdefault(key, {
+                            "label": svg_legend_name(catalog, date, axis),
+                            "files": {"psd": psd, "octave": octave},
+                            "downloadFiles": (
+                                catalog.get("csv_files", {}).get(date, {}).get(axis, [])
+                            ),
+                        })
+        return resolved
+
     def _response(self, path, store):
-        """Rebuild download companions from the current XLSX; never persist them."""
-        wanted = {
-            overlay["key"]
-            for scene in store["scenes"]
-            for overlay in scene["overlays"]
-        }
-        downloads = {}
-        if wanted:
-            sheets = self.state.get("sheets") or []
-            for layer_index, sheet in enumerate(sheets):
-                for object_index, obj in enumerate(sheet.get("objects", [])):
-                    if obj.get("type") != "shape" or obj.get("shape_kind") != "ellipse":
-                        continue
-                    try:
-                        catalog = build_ellipse_svg_catalog(
-                            self.asset_dir, sheets, layer_index, object_index,
-                        )
-                    except (ValueError, OSError, KeyError, IndexError):
-                        continue
-                    for date, axes in catalog.get("pairs", {}).items():
-                        for axis in axes:
-                            key = json.dumps([
-                                catalog.get("folder"), catalog.get("sheet"),
-                                catalog.get("target_kind"), catalog.get("identifier"),
-                                date, axis,
-                            ], ensure_ascii=False, separators=(",", ":"))
-                            if key in wanted:
-                                downloads[key] = (
-                                    catalog.get("csv_files", {}).get(date, {}).get(axis, [])
-                                )
+        """Expose resolved resource paths without writing them into the sidecar."""
+        index = self._catalog_index() if store["scenes"] else {}
         scenes = []
         for scene in store["scenes"]:
-            scenes.append({
-                **scene,
-                "overlays": [
-                    {**overlay, "downloadFiles": downloads.get(overlay["key"], [])}
-                    for overlay in scene["overlays"]
-                ],
-            })
+            overlays = []
+            for overlay in scene["overlays"]:
+                match = index.get(overlay["key"])
+                overlays.append({
+                    **overlay,
+                    "label": match["label"] if match else None,
+                    "files": match["files"] if match else None,
+                    "downloadFiles": match["downloadFiles"] if match else [],
+                })
+            scenes.append({**scene, "overlays": overlays})
         return {
             "filename": path.name,
             "revision": store["revision"],
@@ -240,9 +257,20 @@ class SceneStoreHandler(RequestHandler):
             payload = json.loads(self.request.body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise SceneStoreError("请求必须是 JSON 对象")
+            scene_value = payload.get("scene")
+            if not isinstance(scene_value, dict):
+                raise SceneStoreError("场景必须是 JSON 对象")
+            overlays = scene_value.get("overlays", [])
+            if isinstance(overlays, list):
+                catalog_index = self._catalog_index()
+                for overlay in overlays:
+                    if not isinstance(overlay, dict) or overlay.get("key") not in catalog_index:
+                        raise SceneStoreError(
+                            "场景 key 未匹配到当前 assets 中成对的 PSD 与 1-3-Octave SVG"
+                        )
             store = save_scene(
                 path, self.asset_dir,
-                payload.get("revision"), payload.get("scene"),
+                payload.get("revision"), scene_value,
             )
         except SceneStoreConflict as error:
             self.set_status(409)
