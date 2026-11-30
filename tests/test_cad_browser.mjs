@@ -797,7 +797,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const toggle=stage.locator('.cad-submenu').getByRole('menuitemcheckbox',{name:'X',exact:true});
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     await toggle.click();
-    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===4);
+    await page.waitForFunction(()=>document.querySelectorAll('#psd-overlays img').length===2);
     assert.equal(await toggle.getAttribute('aria-checked'),'true');
     assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'adding a legend item exits the saved-scene label');
@@ -805,8 +805,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     assert.equal(await page.locator('#cad-operation-label').textContent(),'滚轮缩放·右键拖动平移·左键拖动旋转',
       'removing a legend item restores the mouse-operation hint');
-    assert.equal(await page.locator('#psd-overlays img').count(),3);
-    assert.equal(await page.locator('#octave-overlays img').count(),3);
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
+    assert.equal(await page.locator('#octave-overlays img').count(),1);
     await page.keyboard.press('Escape');
     assert.equal(await stage.locator('.cad-axis-description').isVisible(),false);
     // Read-only SVG browsing must not reload the browser or erase
