@@ -987,6 +987,7 @@ function appendReferenceHistory(key,label,entry) {
   const line=document.createElement('span');
   line.className='reference-log-line';
   line.dataset.legend=key;
+  entry.label=label;
   line.textContent=label;
   line.style.color=entry.color;
   line.addEventListener('contextmenu',event=>{
@@ -1085,6 +1086,45 @@ async function downloadLegendCsv(entry) {
   }
 }
 
+function renameLegend(key) {
+  const entry=overlaySelections.get(key);
+  if(!entry || entry.legend.querySelector('input')) return;
+  const line=entry.legend;
+  const input=document.createElement('input');
+  input.type='text';
+  input.className='legend-rename-input';
+  input.setAttribute('aria-label','重命名图例');
+  input.maxLength=4096;
+  input.value=entry.label;
+  Object.assign(input.style,{font:'inherit',color:'inherit',background:'transparent',
+    width:'100%',minWidth:'0',boxSizing:'border-box',border:'1px solid currentColor',padding:'0'});
+  let finished=false;
+  function finish(commit) {
+    if(finished) return;
+    finished=true;
+    const value=input.value.trim();
+    if(commit && value && !/[\u0000-\u001f]/.test(value) && value!==entry.label) {
+      entry.label=value;
+      markSceneSelectionChanged();
+    }
+    line.textContent=entry.label;
+    clampFloatingLog();
+  }
+  input.addEventListener('pointerdown',event=>event.stopPropagation());
+  input.addEventListener('contextmenu',event=>event.stopPropagation());
+  input.addEventListener('keydown',event=>{
+    event.stopPropagation();
+    if(event.key==='Enter'||event.key==='Escape') {
+      event.preventDefault();
+      finish(event.key==='Enter');
+    }
+  });
+  input.addEventListener('blur',()=>finish(true));
+  line.replaceChildren(input);
+  input.focus();
+  input.select();
+}
+
 function showLegendMenu(key,x,y) {
   if(!overlaySelections.has(key)) return;
   const pane=document.getElementById('reference-pane');
@@ -1132,24 +1172,33 @@ function showLegendMenu(key,x,y) {
     });
     primary.append(button);
   }
-  submenu('颜色','color',[...SVG_COLOR_CHOICES,{label:'初始颜色',value:null}]);
-  submenu('线型','lineStyle',[...SVG_LINE_TYPES,{label:'初始线型',value:null}]);
-  submenu('线宽','lineWidth',[...SVG_LINE_WIDTHS.map(value=>({label:String(value),value})),{label:'初始线宽',value:null}]);
-  const download=document.createElement('button');
-  download.type='button';
-  download.setAttribute('role','menuitem');
-  download.textContent='下载';
-  download.addEventListener('click',()=>{
-    legendMenu.hidden=true;
-    void downloadLegendCsv(entry);
-  });
-  primary.append(download);
   const close=document.createElement('button');
   close.type='button';
   close.setAttribute('role','menuitem');
   close.textContent='关闭';
   close.addEventListener('click',()=>removeReferenceOverlay(key));
   primary.append(close);
+  const download=document.createElement('button');
+  download.type='button';
+  download.setAttribute('role','menuitem');
+  download.textContent='下载数据';
+  download.addEventListener('click',()=>{
+    legendMenu.hidden=true;
+    void downloadLegendCsv(entry);
+  });
+  primary.append(download);
+  const rename=document.createElement('button');
+  rename.type='button';
+  rename.setAttribute('role','menuitem');
+  rename.textContent='重命名';
+  rename.addEventListener('click',()=>{
+    legendMenu.hidden=true;
+    renameLegend(key);
+  });
+  primary.append(rename);
+  submenu('线色','color',[...SVG_COLOR_CHOICES,{label:'初始颜色',value:null}]);
+  submenu('线型','lineStyle',[...SVG_LINE_TYPES,{label:'初始线型',value:null}]);
+  submenu('线宽','lineWidth',[...SVG_LINE_WIDTHS.map(value=>({label:String(value),value})),{label:'初始线宽',value:null}]);
   legendMenu.hidden=false;
   legendMenu.style.left=Math.max(0,Math.min((x-bounds.left)/pageZoom,
     pane.clientWidth-legendMenu.offsetWidth))+'px';
@@ -1368,6 +1417,7 @@ function captureSceneOverlays() {
     if(entry.saving) throw new Error('请等待 SVG 样式调整完成后再保存场景');
     return {
       key,
+      label:entry.label,
       style:{...entry.style},
     };
   });

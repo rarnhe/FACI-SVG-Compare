@@ -17,6 +17,7 @@ MAX_SCENES = 500
 MAX_OVERLAYS = 256
 MAX_NAME_LENGTH = 120
 MAX_KEY_LENGTH = 4096
+MAX_LABEL_LENGTH = 4096
 COLORS = {"#E41A1C", "#FF7F00", "#D6A800", "#4DAF4A",
           "#4F99CF", "#984EA3", "#7E8B96"}
 LINE_STYLES = {"none", "8 5", "10 4 1 4", "10 4 1 4 1 4"}
@@ -219,16 +220,25 @@ def validate_scene(value: object, assets_dir: Path, *, check_files: bool = True,
         raise SceneStoreError("SVG 选择列表格式无效或数量超过限制")
     normalized_overlays, keys = [], set()
     for overlay in overlays:
-        if not isinstance(overlay, dict) or set(overlay) != {"key", "style"}:
-            raise SceneStoreError("SVG 选择项只能包含 key 和 style")
+        fields = set(overlay) if isinstance(overlay, dict) else set()
+        if fields != {"key", "label", "style"} and not (
+                stored and fields == {"key", "style"}):
+            raise SceneStoreError("SVG 选择项必须包含 key、label 和 style")
         key = _selection_key(overlay.get("key"))
         if key in keys:
             raise SceneStoreError("场景包含重复的 SVG 选择项")
         keys.add(key)
-        normalized_overlays.append({
-            "key": key,
-            "style": _style(overlay.get("style")),
-        })
+        normalized = {"key": key}
+        # Existing compact scenes without labels remain readable.
+        if "label" in overlay:
+            label = overlay["label"]
+            if (not isinstance(label, str) or not label.strip()
+                    or len(label.strip()) > MAX_LABEL_LENGTH
+                    or any(ord(c) < 32 for c in label)):
+                raise SceneStoreError("SVG 图例名称无效")
+            normalized["label"] = label.strip()
+        normalized["style"] = _style(overlay.get("style"))
+        normalized_overlays.append(normalized)
     result = {
         "name": name,
         "view": _view(value.get("view")),

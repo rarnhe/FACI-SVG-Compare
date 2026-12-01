@@ -570,7 +570,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.match(initial,/stroke-width:\s*2/);
     assert.match(initial,/stroke-dasharray:\s*none/);
     await legend.click({button:'right'});
-    await menu.getByRole('menuitem',{name:'颜色 ›'}).click();
+    await menu.getByRole('menuitem',{name:'线色 ›'}).click();
     assert.equal(await menu.locator('[aria-checked="true"]').textContent(),'红色');
     assert.equal(await menu.getByRole('menuitemradio').last().textContent(),'初始颜色');
     const fit=await menu.locator('.legend-menu-secondary').evaluate(el=>{
@@ -605,7 +605,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     const downloads=[];
     const onDownload=d=>downloads.push(d);
     page.on('download',onDownload);
-    await menu.getByRole('menuitem',{name:'下载',exact:true}).click();
+    await menu.getByRole('menuitem',{name:'下载数据',exact:true}).click();
     for(let i=0;i<100&&downloads.length<2;i++) await new Promise(r=>setTimeout(r,100));
     page.off('download',onDownload);
     assert.deepEqual(downloads.map(d=>d.suggestedFilename()),[
@@ -625,9 +625,30 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       await menu.getByRole('menuitemradio',{name:choice,exact:true}).click();
       await menu.waitFor({state:'hidden'});
     }
-    await setSceneStyle('颜色','紫色');
+    await setSceneStyle('线色','紫色');
     await setSceneStyle('线型','虚线');
     await setSceneStyle('线宽','3');
+    const beforeRename=await sceneLegend.evaluate(el=>({
+      key:el.dataset.legend,color:getComputedStyle(el).color,font:getComputedStyle(el).font,
+    }));
+    const beforeRenameMarkup=await markup();
+    await sceneLegend.click({button:'right'});
+    assert.deepEqual(await menu.locator('.legend-menu-primary button').allTextContents(),
+      ['关闭','下载数据','重命名','线色 ›','线型 ›','线宽 ›']);
+    await menu.getByRole('menuitem',{name:'重命名',exact:true}).click();
+    const renameInput=sceneLegend.getByRole('textbox',{name:'重命名图例'});
+    await renameInput.fill('不保存的名称');
+    await renameInput.press('Escape');
+    assert.equal(await sceneLegend.textContent(),'BODYv2_Sheet1_+Y_2026/07/05_10:16:27');
+    await sceneLegend.click({button:'right'});
+    await menu.getByRole('menuitem',{name:'重命名',exact:true}).click();
+    await renameInput.fill('自定义振动曲线');
+    await renameInput.press('Enter');
+    assert.equal(await sceneLegend.textContent(),'自定义振动曲线');
+    assert.deepEqual(await sceneLegend.evaluate(el=>({
+      key:el.dataset.legend,color:getComputedStyle(el).color,font:getComputedStyle(el).font,
+    })),beforeRename);
+    assert.equal(await markup(),beforeRenameMarkup);
     const setSceneCamera=async()=>page.evaluate(async()=>{
       const {layers}=await import('/viewer/cad_viewer.js');
       const layer=layers[0],target=layer.controls.target;
@@ -669,8 +690,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.ok(savedStore.scenes[0].overlays[0].files.octave.endsWith(
       'BODYv2_20260705101627_+Y_1-3-Octave.svg'));
     assert.equal(savedStore.scenes[0].overlays[0].label,
-      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
-      'the display label is reconstructed from the current CAD catalog');
+      '自定义振动曲线',
+      'the custom display label is independent of the resource key');
     const originalScene=savedStore.scenes[0];
     assert.ok(originalScene.created_at);
     assert.ok(originalScene.updated_at);
@@ -720,7 +741,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(savedScene.overlays[0].style,
       {color:'#984EA3',lineWidth:3,lineStyle:'8 5'});
     for(const overlay of savedScene.overlays) {
-      assert.deepEqual(Object.keys(overlay),['key','style']);
+      assert.deepEqual(Object.keys(overlay),['key','label','style']);
       const identity=JSON.parse(overlay.key);
       assert.ok(!('sheet' in identity));
       assert.ok(!('target_kind' in identity));
@@ -732,7 +753,7 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.deepEqual(JSON.parse(outsideSaved.key),{
       folder:'BODYv2',match:'BODYv2',timestamp:'20260705101627',axis:'Y',
     });
-    assert.ok(!('label' in outsideSaved));
+    assert.equal(outsideSaved.label,'自定义振动曲线');
     assert.equal(savedScene.view.space,'picture-bounds-normalized-v1');
     assert.ok(savedScene.view.target.some(value=>Math.abs(value)>0));
     assert.equal(await page.locator('#scene-list-trigger').textContent(),'★');
@@ -774,8 +795,8 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(await page.locator('.reference-log-line').first().evaluate(el=>getComputedStyle(el).color),
       'rgb(152, 78, 163)');
     assert.equal(await page.locator('.reference-log-line').first().textContent(),
-      'BODYv2_Sheet1_+Y_2026/07/05_10:16:27',
-      'restoration rebuilds the legend label from the catalog rather than JSON');
+      '自定义振动曲线',
+      'restoration uses the saved custom legend label');
     const restoredSceneMarkup=await markup();
     assert.ok(restoredSceneMarkup.includes('#984EA3'));
     assert.match(restoredSceneMarkup,/stroke-width:\s*3/);

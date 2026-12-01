@@ -1,7 +1,7 @@
 """Geometry and embedded media for the linked Fab/Subfab CAD viewer.
 
 Media is extracted on request from the workbook,
-rather than embedding large base64 images into a Bokeh/JSON document.
+rather than embedding large base64 images into a JSON document.
 """
 from __future__ import annotations
 

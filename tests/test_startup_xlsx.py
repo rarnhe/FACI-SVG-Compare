@@ -1,4 +1,4 @@
-"""Entry-point tests: XLSX reporting is synchronous with Bokeh startup."""
+"""Entry-point tests: XLSX reporting is synchronous with Tornado startup."""
 
 from contextlib import redirect_stdout
 from importlib import import_module
@@ -36,7 +36,7 @@ class TestStartupWithXlsx(TestCase):
             fixture(assets / "luoD.xlsx", sheet_count=2,
                     anchors=shapes.two_cell()+shapes.one_cell(shapes.shape()))
             report = self.run_entrypoint(assets)
-        self.assertIn("Three.js + Bokeh viewer:", report)
+        self.assertIn("Three.js + Tornado viewer:", report)
         self.assertIn("[Sheet: Sheet1] 图片 1，形状 1", report)
         self.assertIn("左上: (80.000, 42.000)", report)
         self.assertIn("矩形14", report)
@@ -56,7 +56,7 @@ class TestStartupWithXlsx(TestCase):
                 server.assert_not_called()
                 browser.assert_not_called()
 
-    def test_without_xlsx_bokeh_still_starts(self):
+    def test_without_xlsx_tornado_still_starts(self):
         with TemporaryDirectory() as tmp:
             assets = Path(tmp) / "assets"
             assets.mkdir()
