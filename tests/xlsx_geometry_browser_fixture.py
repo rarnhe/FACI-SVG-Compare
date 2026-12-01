@@ -143,7 +143,20 @@ def main():
                         for info,data in entries:
                             if info.filename=="xl/drawings/drawing1.xml":
                                 data=data.replace(b'name="Outside"',b'name="OutsideUpdated"')
-                                data=data.replace(b'x="2857500"',b'x="2952750"')
+                                # X is now derived from cell column markers, not xfrm/off@x.
+                                # Move both ends of this object's horizontal anchor by 10 px.
+                                name_pos=data.find(b'name="OutsideUpdated"')
+                                anchor_start=data.rfind(b'<xdr:twoCellAnchor',0,name_pos)
+                                anchor_end=data.find(b'</xdr:twoCellAnchor>',name_pos)
+                                anchor_end+=len(b'</xdr:twoCellAnchor>')
+                                anchor=data[anchor_start:anchor_end]
+                                for marker_tag in (b'<xdr:from>',b'<xdr:to>'):
+                                    marker_start=anchor.find(marker_tag)
+                                    offset_start=anchor.find(b'<xdr:colOff>',marker_start)+len(b'<xdr:colOff>')
+                                    offset_end=anchor.find(b'</xdr:colOff>',offset_start)
+                                    offset=int(anchor[offset_start:offset_end])+10*EMU
+                                    anchor=anchor[:offset_start]+str(offset).encode()+anchor[offset_end:]
+                                data=data[:anchor_start]+anchor+data[anchor_end:]
                             z.writestr(info,data)
                 elif action=="notes":
                     with ZipFile(book) as z:
