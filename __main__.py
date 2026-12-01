@@ -1,15 +1,12 @@
-"""One-process Bokeh Server + Three.js viewer integration demo.
+"""Local Tornado + Three.js / SVG viewer.
 
-Run from the repository parent: python -m OneThreeOctave-SVG-Compare
-Requires: pip install 'bokeh>=3.8,<4'
+Run from the repository parent: python -m FACI-SVG-Compare
+Requires: pip install 'tornado>=6.5,<7'
 """
 
 import errno
 import json
 from hashlib import sha256
-from datetime import datetime, timedelta
-from html import escape
-from math import sin
 import os
 import sys
 from pathlib import Path
@@ -17,14 +14,10 @@ from urllib.error import URLError
 from urllib.request import urlopen
 import webbrowser
 
-from bokeh.application import Application
-from bokeh.application.handlers.function import FunctionHandler
-from bokeh.events import DocumentReady
-from bokeh.layouts import column
-from bokeh.models import ColumnDataSource, CustomJS, Div
-from bokeh.plotting import figure
-from bokeh.server.server import Server
-from tornado.web import RequestHandler, StaticFileHandler
+from tornado.web import Application, RequestHandler, StaticFileHandler
+from tornado.httpserver import HTTPServer
+from tornado.ioloop import IOLoop
+from tornado.netutil import bind_sockets
 from urllib.parse import unquote, urlsplit
 
 # Both the -m package entry and direct "python __main__.py" remain supported.
@@ -65,7 +58,7 @@ BUILD_REVISION = sha256(
     + (STATIC_DIR / "cad_validation.py").read_bytes()
     + (STATIC_DIR / "scene_store.py").read_bytes()
 ).hexdigest()[:12]
-APP_ID = f"OneThreeOctave-SVG-Compare:Bokeh-Three.js:{BUILD_REVISION}"
+APP_ID = f"FACI-SVG-Compare:Tornado-Three.js:{BUILD_REVISION}"
 
 
 class NoCacheIndexHandler(StaticFileHandler):
@@ -207,7 +200,7 @@ class SceneStoreHandler(RequestHandler):
                 match = index.get(overlay["key"])
                 overlays.append({
                     **overlay,
-                    "label": match["label"] if match else None,
+                    "label": overlay.get("label", match["label"] if match else None),
                     "files": match["files"] if match else None,
                     "downloadFiles": match["downloadFiles"] if match else [],
                 })
@@ -431,86 +424,6 @@ def print_spatial_report(workbook, sheets):
     print(rendered, flush=True)
 
 
-# Replace with your own database-backed mapping / query results.
-SENSORS = {
-    "C001": {"label": "Subfab 柱 C001", "base": 21.4, "amplitude": 0.7},
-    "C002": {"label": "Fab 柱 C002", "base": 24.6, "amplitude": 1.3},
-    "C003": {"label": "Fab 柱 C003", "base": 26.2, "amplitude": 0.9},
-}
-
-
-def query_sensor_history(element_id: str) -> dict:
-    """Example data only. Replace with your existing Python analysis query."""
-    meta = SENSORS[element_id]
-    t0 = datetime.now().replace(second=0, microsecond=0)
-    return {
-        "time": [t0 - timedelta(minutes=5 * (23 - n)) for n in range(24)],
-        "value": [
-            round(meta["base"] + meta["amplitude"] * sin(n / 3 + len(element_id)), 3)
-            for n in range(24)
-        ],
-    }
-
-
-def make_bokeh_document(doc):
-    # Each browser has its own Bokeh session and its own data source.
-    current_id = "C001"
-    selection_bridge = ColumnDataSource(data={"element_id": [current_id]})
-    history = ColumnDataSource(data=query_sensor_history(current_id))
-    heading = Div(text=f"<h3>{escape(SENSORS[current_id]['label'])}</h3><p>示例：历史温度曲线 (°C)</p>")
-
-    plot = figure(
-        title="最近 2 小时 · 5 分钟采样",
-        x_axis_type="datetime",
-        height=330,
-        sizing_mode="stretch_width",
-        tools="pan,wheel_zoom,box_zoom,reset,save",
-    )
-    plot.line("time", "value", source=history, line_width=2.5, color="#248bba")
-    plot.scatter("time", "value", source=history, size=5, color="#248bba")
-    plot.xaxis.axis_label = "时间"
-    plot.yaxis.axis_label = "温度 (°C)"
-
-    def on_selection_changed(attr, old, new):
-        element_ids = new.get("element_id", [])
-        if not element_ids:
-            return
-        element_id = element_ids[0]
-        if element_id not in SENSORS:
-            heading.text = f"<p>没有绑定数据：{escape(str(element_id))}</p>"
-            history.data = {"time": [], "value": []}
-            return
-
-        # This runs on the Python/Bokeh server; no iframe reload.
-        data = query_sensor_history(element_id)
-        history.data = data
-        heading.text = (
-            f"<h3>{escape(SENSORS[element_id]['label'])}</h3>"
-            f"<p>最近采样：{data['value'][-1]:.2f} °C（示例数据）</p>"
-        )
-
-    selection_bridge.on_change("data", on_selection_changed)
-
-    # Run once inside Bokeh's iframe after its document is ready.
-    # postMessage bridges the Three.js parent page to Bokeh's JS model.
-    doc.js_on_event(DocumentReady, CustomJS(args=dict(bridge=selection_bridge), code="""
-        if (window.__threeBokehBridgeReady) return;
-        window.__threeBokehBridgeReady = true;
-        window.addEventListener('message', (event) => {
-            if (event.origin !== window.location.origin) return;
-            if (!event.data || event.data.type !== 'SELECT_ELEMENT') return;
-            const id = event.data.elementId;
-            if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
-            // Assign a fresh object to trigger BokehJS -> Python server sync.
-            bridge.data = {element_id: [id]};
-        });
-        window.parent.postMessage({type: 'BOKEH_READY'}, window.location.origin);
-    """))
-
-    doc.add_root(column(heading, plot, sizing_mode="stretch_width"))
-    doc.title = "工程数据分析"
-
-
 def main():
     # Exactly one .xlsx is allowed in assets/. Compute geometry before opening
     # the browser; malformed/ambiguous input cannot silently choose a workbook.
@@ -537,12 +450,7 @@ def main():
     # An explicit revision in the URL defeats old HTML caches on first launch.
     url = f"http://{HOST}:{PORT}/viewer/index.html?rev={BUILD_REVISION}"
     try:
-        server = Server(
-            {"/analysis": Application(FunctionHandler(make_bokeh_document))},
-            address=HOST,
-            port=PORT,
-            allow_websocket_origin=[f"{HOST}:{PORT}"],
-            extra_patterns=[
+        application = Application([
                 (r"/__onethree_identity__", ApplicationIdentityHandler),
                 (r"/sw\.js", NoServiceWorkerHandler),
                 (r"/viewer/sw\.js", NoServiceWorkerHandler),
@@ -555,8 +463,10 @@ def main():
                 (r"/viewer/(index\.html|cad_viewer\.js|cad_geometry\.mjs|cad_ui\.mjs)", NoCacheIndexHandler, {"path": str(STATIC_DIR)}),
                 (r"/viewer/assets/((?i:.*\.xlsx))", PrivateWorkbookHandler),
                 (r"/viewer/assets/(.*)", StaticFileHandler, {"path": str(STATIC_DIR / "assets")}),
-            ],
-        )
+        ])
+        server = HTTPServer(application)
+        sockets = bind_sockets(PORT, address=HOST)
+        server.add_sockets(sockets)
     except OSError as error:
         if not is_port_conflict(error):
             raise
@@ -577,12 +487,11 @@ def main():
             "Stop the old Python process with Ctrl+C and restart, or set PORT=8081.",
             sys.stderr,
         )) from None
-    server.start()
-    print("Three.js + Bokeh viewer:", url, flush=True)
+    print("Three.js + Tornado viewer:", url, flush=True)
     print_spatial_report(workbook, spatial_sheets)
     open_viewer(url)
     try:
-        server.io_loop.start()
+        IOLoop.current().start()
     except KeyboardInterrupt:
         pass
     finally:

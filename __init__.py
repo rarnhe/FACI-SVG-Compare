@@ -1,1 +1,1 @@
-"""Three.js + Bokeh interactive 3D analysis demo."""
+"""Tornado + Three.js / SVG engineering viewer."""

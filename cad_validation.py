@@ -1,4 +1,4 @@
-"""Validate 2D Excel CAD geometry before starting Bokeh.
+"""Validate 2D Excel CAD geometry before starting Tornado.
 
 Units are 96-DPI reference pixels; rectangles may carry DrawingML rotation.
 Ellipses retain the saved width, height and rotation of their anchor box.
