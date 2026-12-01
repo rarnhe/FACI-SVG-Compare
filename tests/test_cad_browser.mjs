@@ -562,6 +562,14 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
     assert.equal(fetched.length,6,'only six distinct immutable SVG sources');
     const legend=page.locator('.reference-log-line').first();
     const menu=page.locator('#legend-context-menu');
+    const legendAppearance=await page.locator('#reference-log').evaluate(el=>{
+      const style=getComputedStyle(el);
+      return {background:style.backgroundColor,border:style.borderTopColor,
+        splitter:getComputedStyle(document.getElementById('reference-splitter')).backgroundColor};
+    });
+    assert.equal(legendAppearance.background,'rgba(0, 0, 0, 0)');
+    assert.equal(legendAppearance.border,legendAppearance.splitter);
+    assert.equal(legendAppearance.splitter,'rgb(196, 209, 218)');
     assert.deepEqual(await page.locator('.reference-log-line').evaluateAll(els=>els.map(el=>getComputedStyle(el).color)),
       ['rgb(228, 26, 28)','rgb(214, 168, 0)']);
     const markup=()=>page.locator('#psd-overlays img').first().evaluate(async el=>await (await fetch(el.src)).text());

@@ -312,6 +312,13 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
         self.assertIn("EllipseSvgCatalogHandler",server)
 
+    def test_floating_legend_is_transparent_with_splitter_colored_border(self):
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        legend = html.split("#reference-log{", 1)[1].split("}", 1)[0]
+        self.assertIn("background:transparent", legend)
+        self.assertIn("border:1px solid #c4d1da", legend)
+        self.assertIn("justify-content:center;background:#c4d1da}", html)
+
     def test_independent_panel_fit_and_unadorned_colored_legend(self):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
