@@ -407,6 +407,8 @@ class TestGeometry(unittest.TestCase):
             image=sheets[0]["objects"][0]
             self.assertEqual(image["vertical_geometry"]["calibration_status"],"applied")
             self.assertEqual(image["horizontal_geometry"]["calibration_status"],"unavailable")
+            self.assertEqual(image["horizontal_geometry"]["source"],"saved_xfrm")
+            self.assertEqual(image["horizontal_geometry"]["resolved_x_emu"],image["bounds_emu"]["x"])
             self.assertEqual(image["vertical_geometry"]["calibration_factor"],1.0)
 
     def test_excel_column_widths_hidden_columns_and_cumulative_prefix(self):
