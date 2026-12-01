@@ -28,25 +28,36 @@ PNG=[
 
 
 def transform(x,y,w,h,rotation=0):
-    # Independent vertical anchors must work even without a parseable off@y.
-    # Picture lacks Y, shapes have stale or malformed Y values.
+    # Picture X is the saved origin; every shape X is deliberately stale.
+    # Row anchors remain the only source of Y, independent of off@y.
+    x_saved=80 if x==0 and y==0 else x+80+49+x%17
     y_attr='' if x==0 and y==0 else (' y="invalid"' if x==30 else f' y="{(y+49+x%17)*EMU}"')
-    return (f'<a:xfrm rot="{rotation*60000}"><a:off x="{(x+80)*EMU}"{y_attr}/>'
+    return (f'<a:xfrm rot="{rotation*60000}"><a:off x="{x_saved*EMU}"{y_attr}/>'
             f'<a:ext cx="{w*EMU}" cy="{h*EMU}"/></a:xfrm>')
 
 
+def column_marker(px):
+    remaining=float(px)
+    col=0
+    while col<16384:
+        width=(75,145)[col] if col<2 else 64
+        if remaining<width:
+            break
+        remaining-=width
+        col+=1
+    return col,round(remaining*EMU)
+
+
 def anchored(x,y,w,h,child,anchor_scale=1):
-    # Column markers intentionally disagree. Row anchors are exact,
-    # including the first hidden row; only Y is reconciled.
-    left=x+80
+    # X uses independently scaled column markers; Y uses row markers.
+    left=(x+80)*anchor_scale
     top=40+y*anchor_scale
-    right=left+w
-    # Picture endpoints independently establish scale; other spans conflict.
+    right=left+w*anchor_scale
     bottom=top+(h if x==0 and y==0 else h+7)*anchor_scale
     def mark(tag,px,py):
-        col,dx=divmod(px,55)
+        col,dx=column_marker(px)
         row,dy=divmod(round(py*EMU),20*EMU)
-        return marker(tag,col,row+1,dx*EMU,dy)
+        return marker(tag,col,row+1,dx,dy)
     return (f'<xdr:twoCellAnchor editAs="oneCell">{mark("from",left,top)}'
             f'{mark("to",right,bottom)}{child}<xdr:clientData/></xdr:twoCellAnchor>')
 
@@ -84,8 +95,9 @@ def main():
         base=Path(tmp)
         raw=fixture(base/"raw.xlsx",anchors(420,240),sheet_count=2,
                     second_anchors=anchors(280,200),media=True,
-                    worksheet_xml='<sheetFormatPr defaultColWidth="50" defaultRowHeight="15"/>'
-                                  '<cols><col min="1" max="5" hidden="1"/></cols>'
+                    worksheet_xml='<sheetFormatPr defaultColWidth="8.43" defaultRowHeight="15"/>'
+                                  '<cols><col min="1" max="1" width="10"/>'
+                                  '<col min="2" max="2" width="20"/></cols>'
                                   '<sheetData><row r="1" hidden="1"/></sheetData>')
         assets=base/"assets";assets.mkdir()
         book=assets/"geometry.xlsx"

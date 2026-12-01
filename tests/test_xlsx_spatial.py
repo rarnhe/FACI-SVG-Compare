@@ -52,16 +52,37 @@ def with_saved_geometry(child, x, y, w, h):
                   f'<a:xfrm{match.group(1)}>{transform}</a:xfrm>',child,count=1)
 
 
-def two_cell(child=None, *, start_y=42, end_y=70):
+def column_marker(x):
+    """Encode X using fixture widths (75, 145, then 64 pixels)."""
+    remaining = float(x)
+    col = 0
+    while col < 16384:
+        width = (75, 145)[col] if col < 2 else 64
+        if remaining < width:
+            break
+        remaining -= width
+        col += 1
+    return col, round(remaining * 9525)
+
+
+def two_cell(child=None, *, start_y=42, end_y=70, start_x=None, end_x=None):
     if child is None:
         child = image()
     child=with_saved_geometry(child,80,42,135,28)
-    # Independent fixture row markers: first row 40px, others 20px.
-    def row_marker(tag, col, col_off, y):
-        row, offset = (0,y) if y < 40 else (1+(y-40)//20,(y-40)%20)
-        return marker(tag,col,row,col_off,offset*9525)
-    return (f'<xdr:twoCellAnchor>{row_marker("from", 1, 95250, start_y)}'
-            f'{row_marker("to", 2, 47625, end_y)}{child}'
+    saved = re.search(r'<a:off[^>]*x="(-?\d+)"', child)
+    extent = re.search(r'<a:ext[^>]*cx="(\d+)"', child)
+    saved_x = int(saved.group(1)) / 9525 if saved else 80
+    saved_width = int(extent.group(1)) / 9525 if extent else 135
+    start_x = saved_x if start_x is None else start_x
+    end_x = start_x + saved_width if end_x is None else end_x
+
+    def row_marker(tag, x, y):
+        col, col_offset = column_marker(x)
+        row, row_offset = (0,y) if y < 40 else (1+(y-40)//20,(y-40)%20)
+        return marker(tag,col,row,col_offset,row_offset*9525)
+
+    return (f'<xdr:twoCellAnchor>{row_marker("from", start_x, start_y)}'
+            f'{row_marker("to", end_x, end_y)}{child}'
             '</xdr:twoCellAnchor>')
 
 
@@ -382,18 +403,44 @@ class TestGeometry(unittest.TestCase):
                 worksheet_xml='<sheetFormatPr defaultRowHeight="15" defaultColWidth="not-a-number"/>'
                               '<cols><col min="invalid" max="invalid" width="invalid"/></cols>'
                               '<sheetData><row r="1" ht="30"/></sheetData>')
-            first=spatial.first_child
-            def no_columns(parent,tag):
-                # Existing zero-origin ambiguity guard may inspect marker col/colOff;
-                # only worksheet column widths are prohibited.
-                if tag == "cols":
-                    self.fail("Column geometry accessed: "+tag)
-                return first(parent,tag)
-            with patch.object(spatial,"first_child",no_columns):
-                sheets=spatial.parse_xlsx(book)
-            self.assertEqual(sheets[0]["objects"][0]["width_px"],135)
-            self.assertEqual(sheets[1]["objects"][0]["width_px"],100)
-            self.assertFalse(hasattr(spatial,"SheetMetrics"))
+            sheets=spatial.parse_xlsx(book)
+            image=sheets[0]["objects"][0]
+            self.assertEqual(image["vertical_geometry"]["calibration_status"],"applied")
+            self.assertEqual(image["horizontal_geometry"]["calibration_status"],"unavailable")
+            self.assertEqual(image["vertical_geometry"]["calibration_factor"],1.0)
+
+    def test_excel_column_widths_hidden_columns_and_cumulative_prefix(self):
+        root=spatial.ET.fromstring(
+            '<worksheet><sheetFormatPr defaultColWidth="8.43"/>'
+            '<cols><col min="1" max="1" width="10"/>'
+            '<col min="2" max="2" width="20"/>'
+            '<col min="3" max="3" hidden="1"/>'
+            '<col min="4" max="4" width="5"/></cols></worksheet>')
+        metrics=spatial.HorizontalColumnMetrics(root)
+        def at(col,offset=0):
+            node=spatial.ET.fromstring(
+                f'<from><col>{col}</col><colOff>{offset*9525}</colOff></from>')
+            return metrics.marker_x(node)/9525
+        self.assertEqual([at(0,10),at(1,5),at(2),at(3),at(4)],
+                         [10,80,220,220,260])
+        self.assertEqual(spatial.HorizontalColumnMetrics.width("8.43"),64)
+        self.assertEqual(spatial.HorizontalColumnMetrics.width("10"),75)
+        self.assertEqual(spatial.HorizontalColumnMetrics.width("20"),145)
+
+    def test_column_anchor_x_overrides_stale_saved_transform(self):
+        child=with_saved_geometry(shape("ColumnAnchored"),999,42,20,30)
+        obj=self.parse(two_cell(child,start_x=120,end_x=140))[0]["objects"][0]
+        self.assertEqual(obj["bounds_emu"]["x"],120*9525)
+        self.assertEqual(obj["horizontal_geometry"]["saved_x_emu"],999*9525)
+        self.assertEqual(obj["horizontal_geometry"]["source"],"column_anchor")
+
+    def test_column_anchor_x_works_without_saved_off_x(self):
+        child=with_saved_geometry(shape("NoSavedX"),999,42,20,30)
+        child=re.sub(r'<a:off[^>]*x="[^"]+"', '<a:off', child)
+        obj=self.parse(two_cell(child,start_x=125,end_x=145))[0]["objects"][0]
+        self.assertEqual(obj["bounds_emu"]["x"],125*9525)
+        self.assertIsNone(obj["horizontal_geometry"]["saved_x_emu"])
+
 
     def test_vertical_translation_corrects_picture_and_each_shape_kind(self):
         # 15pt=20px, first row 30pt=40px, second row hidden.
@@ -421,34 +468,54 @@ class TestGeometry(unittest.TestCase):
             self.assertIn("Y来源: normalized_row_anchor",spatial.format_spatial_report(path,sheets))
 
     def test_picture_normalization_independent_factors_and_crop(self):
-        # First sheet: saved picture 240px, row span 192px (k=1.25).
-        # Second sheet: saved picture 200px, row span 250px (k=0.8).
-        def objects(height,span,relative):
+        # Picture left/right marker spans intentionally differ from saved
+        # width: sheet 1 k=1.25, sheet 2 k=0.8. Shape X is anchored separately.
+        def objects(height,y_span,relative_y,x_span,x_relative):
             pic=image("P").replace("<xdr:blipFill/>",
                 '<xdr:blipFill><a:srcRect t="2500" b="1500"/></xdr:blipFill>')
             pic=with_saved_geometry(pic,80,999,300,height)
             shapes=[with_saved_geometry(shape("文本框"),100,7,20,30),
                     with_saved_geometry(shape("矩形"),130,800,40,20),
                     with_saved_geometry(shape("椭圆"),160,-99,12,12)]
-            return two_cell(pic,start_y=40,end_y=40+span)+"".join(
-                two_cell(c,start_y=40+v,end_y=40+v+17) for c,v in zip(shapes,relative))
+            k=300/x_span
+            anchors=two_cell(pic,start_y=40,end_y=40+y_span,start_x=80,end_x=80+x_span)
+            for item,y,x in zip(shapes,relative_y,x_relative):
+                sx=80+x/k
+                width=float(re.search(r'<a:ext[^>]*cx="(\d+)"',item).group(1))/9525
+                anchors+=two_cell(item,start_y=40+y,end_y=40+y+17,
+                                  start_x=sx,end_x=sx+width)
+            return anchors
         with TemporaryDirectory() as tmp:
-            path=fixture(Path(tmp)/"normalize.xlsx",objects(240,192,[16,80,160]),
-                sheet_count=2,second_anchors=objects(200,250,[25,125,200]))
+            path=fixture(Path(tmp)/"normalize.xlsx",
+                objects(240,192,[16,80,160],240,[20,50,80]),
+                sheet_count=2,
+                second_anchors=objects(200,250,[25,125,200],375,[20,50,80]))
             sheets=spatial.parse_xlsx(path)
             service=import_module(f"{ROOT.name}.cad_service")
             layers=service.build_cad_manifest(path,sheets,Path(tmp))["layers"]
-            for i,(layer,expected,k) in enumerate(zip(layers,([0,20,100,200],[0,20,100,160]),(1.25,0.8))):
-                self.assertEqual([o["bounds_emu"]["y"] for o in layer["objects"]],[y*9525 for y in expected])
-                self.assertEqual([o["bounds_emu"]["x"] for o in layer["objects"]],[0,20*9525,50*9525,80*9525])
-                self.assertEqual([o["height_px"] for o in layer["objects"]],[240 if i==0 else 200,30,20,12])
-                self.assertEqual([o["vertical_geometry"]["calibration_factor"] for o in layer["objects"]],[k]*4)
-                self.assertEqual(layer["objects"][0]["picture_crop"],{"l":"0","t":"2500","r":"0","b":"1500"})
-                self.assertEqual(layer["objects"][1]["vertical_geometry"]["saved_y_emu"],7*9525)
+            for i,(layer,expected_y,k) in enumerate(zip(
+                    layers,([0,20,100,200],[0,20,100,160]),(1.25,0.8))):
+                self.assertEqual([o["bounds_emu"]["y"] for o in layer["objects"]],
+                                 [y*9525 for y in expected_y])
+                self.assertEqual([o["bounds_emu"]["x"] for o in layer["objects"]],
+                                 [0,20*9525,50*9525,80*9525])
+                self.assertEqual([o["height_px"] for o in layer["objects"]],
+                                 [240 if i==0 else 200,30,20,12])
+                self.assertEqual([o["vertical_geometry"]["calibration_factor"]
+                                  for o in layer["objects"]],[k]*4)
+                self.assertEqual([o["horizontal_geometry"]["calibration_factor"]
+                                  for o in layer["objects"]],[k]*4)
+                self.assertEqual(layer["objects"][0]["picture_crop"],
+                                 {"l":"0","t":"2500","r":"0","b":"1500"})
+                self.assertEqual(layer["objects"][1]["vertical_geometry"]["saved_y_emu"],
+                                 7*9525)
             report=spatial.format_spatial_report(path,sheets)
             self.assertIn("k=1.250000000",report)
             self.assertIn("k=0.800000000",report)
+            self.assertIn("X校准: k=1.250000000",report)
+            self.assertIn("X校准: k=0.800000000",report)
             self.assertIn("图片裁剪 srcRect: l=0 t=2500 r=0 b=1500",report)
+
 
     def test_unavailable_picture_calibration_preserves_previous_positions(self):
         for raw in (one_cell(image())+one_cell(shape()),
@@ -467,12 +534,15 @@ class TestGeometry(unittest.TestCase):
     def test_normalized_rotated_outer_bounds_keep_saved_extents(self):
         pic=two_cell(with_saved_geometry(image(),80,40,300,200),start_y=40,end_y=140)
         child=with_saved_geometry(shape("矩形",rot=5400000),100,99,60,20)
-        objs=self.parse(pic+two_cell(child,start_y=60,end_y=90))[0]["objects"]
+        objs=self.parse(pic+two_cell(child,start_y=60,end_y=90,
+                                     start_x=100,end_x=120))[0]["objects"]
         # mapped outer top 40px relative, outer span 60px, box height 20px
         self.assertEqual(objs[1]["bounds_emu"]["y"]-objs[0]["bounds_emu"]["y"],60*9525)
         self.assertEqual(objs[1]["height_px"],20)
         self.assertEqual(objs[1]["rotation_degrees"],90)
         self.assertEqual(objs[1]["vertical_geometry"]["rotation_anchor"],"rotated_outer_bounds")
+        self.assertEqual(objs[1]["bounds_emu"]["x"],80*9525)
+        self.assertEqual(objs[1]["horizontal_geometry"]["rotation_anchor"],"rotated_outer_bounds")
 
     def test_vertical_rotated_outer_bounds_and_one_cell_and_absolute(self):
         # At 90 degrees a 60x20 object occupies a 60px vertical AABB.
@@ -506,8 +576,10 @@ class TestGeometry(unittest.TestCase):
                 f'<a:ext cx="{w*9525}" cy="{h*9525}"/></a:xfrm>')
         box=shape("文本框").replace('</xdr:nvSpPr>',
                 '<xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>')
-        anchors=two_cell(transformed(box,80,42,120,60),start_y=42,end_y=102)+two_cell(
-                transformed(shape(),200,90,40,40),start_y=90,end_y=130)
+        anchors=two_cell(transformed(box,80,42,120,60),start_y=42,end_y=102,
+                          start_x=80,end_x=200)+two_cell(
+                transformed(shape(),200,90,40,40),start_y=90,end_y=130,
+                start_x=200,end_x=240)
         objects=self.parse(anchors)[0]["objects"]
         for obj,expected in zip(objects,[(80,42,120,60),(200,90,40,40)]):
             self.assertEqual(obj["geometry_source"],"xfrm")
@@ -544,8 +616,7 @@ class TestGeometry(unittest.TestCase):
     def test_missing_or_invalid_cell_transform_stops_instead_of_guessing(self):
         cases = [
             ("", "missing top-level xfrm"),
-            ("<a:xfrm/>", "missing xfrm/off@x"),
-            ('<a:xfrm><a:off x="bad" y="20"/><a:ext cx="381000" cy="381000"/></a:xfrm>',"invalid integer xfrm/off@x"),
+            ("<a:xfrm/>", "missing xfrm/ext@cx"),
             ('<a:xfrm><a:off x="10" y="20"/><a:ext cx="0" cy="381000"/></a:xfrm>',"must have positive"),
             ('<a:xfrm><a:off x="10" y="20"/><a:ext cx="381000"/></a:xfrm>',"missing xfrm/ext@cy"),
             ('<a:xfrm><a:off x="10" y="20"/><a:ext cx="bad" cy="381000"/></a:xfrm>',"invalid integer xfrm/ext@cx"),
@@ -565,7 +636,7 @@ class TestGeometry(unittest.TestCase):
             '<a:xfrm><a:off x="952500" y="952500"/><a:ext cx="381000" cy="381000"/></a:xfrm>')
         obj=self.parse(one_cell(valid))[0]["objects"][0]
         self.assertEqual((obj["geometry_source"],obj["width_px"],obj["height_px"]),("xfrm",40,40))
-        self.assertEqual(obj["bounds_emu"]["x"],952500)
+        self.assertEqual(obj["bounds_emu"]["x"],0)
         obj=self.parse(absolute(valid))[0]["objects"][0]
         self.assertEqual((obj["geometry_source"],obj["width_px"],obj["height_px"]),("absoluteAnchor",20,30))
         self.assertEqual(obj["bounds_emu"]["x"],95250)
@@ -588,7 +659,9 @@ class TestGeometry(unittest.TestCase):
             '<a:xfrm rot="5400000"><a:off x="1143000" y="381000"/>'
             '<a:ext cx="381000" cy="190500"/></a:xfrm>')
         with TemporaryDirectory() as tmp:
-            path=fixture(Path(tmp)/"saved.xlsx",two_cell(pic,start_y=20,end_y=220)+two_cell(child,start_y=40,end_y=60))
+            path=fixture(Path(tmp)/"saved.xlsx",
+                          two_cell(pic,start_y=20,end_y=220,start_x=100,end_x=500)
+                          +two_cell(child,start_y=40,end_y=60,start_x=130,end_x=150))
             sheets=spatial.parse_xlsx(path)
             from importlib import import_module
             service=import_module(f"{ROOT.name}.cad_service")

@@ -1,8 +1,10 @@
 """Extract Excel DrawingML objects as 2D positions relative to A1.
 
 X increases to the right, Y downwards. Read saved absolute DrawingML
-X and extents from saved transforms; Y from worksheet row anchors normalized to the picture height when possible. Never use column metrics. Geometry is kept in
-integer EMU and reported in reference pixels at 96 DPI (9525 EMU / pixel).
+X from column anchors and cumulative worksheet column widths, calibrated to the
+picture's left/right anchors; Y from row anchors and cumulative row heights,
+calibrated to the picture's top/bottom anchors. Geometry is kept in integer
+EMU and reported in reference pixels at 96 DPI (9525 EMU / pixel).
 """
 
 from __future__ import annotations
@@ -256,11 +258,106 @@ def outline_width_px(outline: ET.Element | None, style: ET.Element | None,
         return None
 
 
+class HorizontalColumnMetrics:
+    """Sparse Excel column widths converted to exact EMU.
+
+    OOXML column widths are measured in the Normal font's maximum digit
+    width. Excel's standard 96-DPI conversion uses a 7-pixel digit width
+    plus 5 pixels of cell padding. Explicit hidden columns contribute zero.
+    Missing default widths are not guessed; explicitly described leading
+    columns can still be resolved.
+    """
+    MAX_COLUMNS = 16384
+    MAX_WIDTH = 255
+    MAX_DIGIT_WIDTH = 7
+
+    def __init__(self, root: ET.Element):
+        self.default = None
+        self.indices = []
+        self.prefix = [0]
+        self.explicit = {}
+        self.contiguous = 0
+        self.contiguous_prefix = [0]
+        self.valid = True
+        fmt = first_child(root, "sheetFormatPr")
+        raw_default = None if fmt is None else fmt.get("defaultColWidth")
+        if raw_default is None and fmt is not None:
+            raw_default = fmt.get("baseColWidth")
+        if raw_default is not None:
+            try:
+                self.default = self.width(raw_default)
+            except (ValueError, InvalidOperation, OverflowError):
+                self.valid = False
+                return
+        cols = first_child(root, "cols")
+        if cols is not None:
+            try:
+                for col in cols:
+                    if local_name(col.tag) != "col":
+                        continue
+                    first, last = int(col.attrib["min"]), int(col.attrib["max"])
+                    if not 1 <= first <= last <= self.MAX_COLUMNS:
+                        raise ValueError("invalid column range")
+                    if col.get("hidden") in {"1", "true"}:
+                        pixels = 0
+                    elif "width" in col.attrib:
+                        pixels = self.width(col.attrib["width"])
+                    else:
+                        pixels = self.default
+                    if pixels is not None:
+                        for index in range(first - 1, last):
+                            self.explicit[index] = pixels
+            except (KeyError, ValueError, InvalidOperation, OverflowError):
+                self.valid = False
+                self.explicit.clear()
+                return
+        if self.default is not None:
+            self.indices = sorted(index for index, value in self.explicit.items()
+                                  if value != self.default)
+            for index in self.indices:
+                self.prefix.append(
+                    self.prefix[-1] + self.explicit[index] - self.default)
+        else:
+            while self.contiguous in self.explicit:
+                self.contiguous_prefix.append(
+                    self.contiguous_prefix[-1] + self.explicit[self.contiguous])
+                self.contiguous += 1
+
+    @classmethod
+    def width(cls, value: str) -> int:
+        width = Decimal(value)
+        if not width.is_finite() or width < 0 or width > cls.MAX_WIDTH:
+            raise ValueError("invalid Excel column width")
+        mdw = cls.MAX_DIGIT_WIDTH
+        return int(((Decimal(256) * width + int(128 / mdw)) / 256) * mdw) + 5
+
+    def marker_x(self, marker: ET.Element | None) -> int | None:
+        if marker is None or not self.valid:
+            return None
+        col_node, offset_node = first_child(marker, "col"), first_child(marker, "colOff")
+        try:
+            col, offset = int(col_node.text), int(offset_node.text)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not 0 <= col < self.MAX_COLUMNS:
+            return None
+        if col == 0:
+            return offset
+        if self.default is not None:
+            adjustment = self.prefix[bisect_left(self.indices, col)]
+            pixels = col * self.default + adjustment
+        elif col <= self.contiguous:
+            pixels = self.contiguous_prefix[col]
+        else:
+            return None
+        return pixels * EMUS_PER_PIXEL + offset
+
+
 class VerticalRowMetrics:
     """Sparse row heights in exact EMU from saved XLSX point measurements.
 
     Do not infer a default font or a default row height when the worksheet
-    omits it. Columns and horizontal offsets are never consulted here.
+    omits it. Column metrics are deliberately independent from this class.
     """
     def __init__(self, root: ET.Element):
         self.default = None
@@ -320,6 +417,47 @@ class VerticalRowMetrics:
         if self.default is None:
             return None
         return index * self.default + self.prefix[bisect_left(self.indices, index)] + off
+
+
+def anchor_x(anchor: ET.Element, saved_x: int | None, width: int,
+             height: int, angle: float,
+             columns: HorizontalColumnMetrics | None) -> tuple[int, dict]:
+    """Resolve X from column/colOff anchors, independently of xfrm/off@x."""
+    kind = local_name(anchor.tag)
+    if kind == "absoluteAnchor":
+        x = emu_attribute(first_child(anchor, "pos"), "x", "xdr:pos")
+        return x, {"source": "absoluteAnchor", "anchor_x_emu": x,
+                   "resolved_x_emu": x, "saved_x_emu": x}
+    start = columns.marker_x(first_child(anchor, "from")) if columns else None
+    if start is None:
+        if saved_x is None:
+            raise SpatialXlsxError(
+                "cannot resolve X from column/colOff and saved xfrm/off@x is unavailable")
+        return saved_x, {
+            "source": "saved_xfrm", "anchor_x_emu": None,
+            "resolved_x_emu": saved_x, "saved_x_emu": saved_x,
+            "reason": "column marker or cumulative column widths unavailable",
+        }
+    x = start
+    info = {"source": "column_anchor", "anchor_x_emu": start,
+            "saved_x_emu": saved_x}
+    if kind == "twoCellAnchor":
+        end = columns.marker_x(first_child(anchor, "to")) if columns else None
+        if end is not None and end > start:
+            span = end - start
+            info.update(anchor_span_emu=span, anchor_end_x_emu=end)
+            rotated_span = (abs(width * cos(radians(angle)))
+                            + abs(height * sin(radians(angle))))
+            if (abs(span - width) > EMUS_PER_PIXEL
+                    and abs(span - rotated_span) <= EMUS_PER_PIXEL):
+                x = round((start + end - width) / 2)
+                info["source"] = "rotated_column_anchor"
+            elif abs(span - width) > EMUS_PER_PIXEL:
+                info["reason"] = "column span differs from saved width; start marker retained"
+        else:
+            info["reason"] = "end column marker unavailable or invalid; start marker retained"
+    info["resolved_x_emu"] = x
+    return x, info
 
 
 def anchor_y(anchor: ET.Element, width: int, height: int, angle: float,
@@ -390,13 +528,17 @@ def saved_horizontal_geometry(anchor: ET.Element, node: ET.Element) -> tuple[int
     if local_name(anchor.tag) == "absoluteAnchor":
         off, ext = first_child(anchor, "pos"), first_child(anchor, "ext")
         off_label, ext_label, source = "xdr:pos", "xdr:ext", "absoluteAnchor"
+        x = emu_attribute(off, "x", off_label)
     else:
         xfrm = object_transform(node)
         if xfrm is None:
             raise SpatialXlsxError("missing top-level xfrm (absolute EMU geometry required)")
         off, ext = first_child(xfrm, "off"), first_child(xfrm, "ext")
-        off_label, ext_label, source = "xfrm/off", "xfrm/ext", "xfrm"
-    x = emu_attribute(off, "x", off_label)
+        ext_label, source = "xfrm/ext", "xfrm"
+        try:
+            x = int(off.get("x", "")) if off is not None else None
+        except ValueError:
+            x = None
     width = emu_attribute(ext, "cx", ext_label)
     height = emu_attribute(ext, "cy", ext_label)
     if width <= 0 or height <= 0:
@@ -624,7 +766,8 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
                     theme_fonts: dict[str, dict[str, str]] | None = None,
                     drawing_rels: dict[str, tuple[str, str]] | None = None,
                     drawing_part: str = "", members: set[str] | None = None,
-                    sheet_name: str = "", row_metrics: VerticalRowMetrics | None = None) -> list[dict]:
+                    sheet_name: str = "", row_metrics: VerticalRowMetrics | None = None,
+                    column_metrics: HorizontalColumnMetrics | None = None) -> list[dict]:
     color_map = first_child(root, "clrMap")
     override = first_child(first_child(root, "clrMapOvr"), "overrideClrMapping")
     if color_map is not None or override is not None:
@@ -641,8 +784,13 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
             name = nv.get("name", "未命名对象") if nv is not None else "未命名对象"
             kind = "image" if tag == "pic" else "shape"
             try:
-                x, width, height, geometry_source = saved_horizontal_geometry(anchor, element)
+                saved_x, width, height, geometry_source = saved_horizontal_geometry(anchor, element)
                 angle = rotation_degrees(element)
+                anchor_position_x, horizontal = anchor_x(
+                    anchor, saved_x, width, height, angle, column_metrics)
+                x = (saved_x if tag == "pic" and saved_x is not None
+                     else anchor_position_x)
+                horizontal["resolved_x_emu"] = x
                 y, vertical = anchor_y(anchor, width, height, angle, row_metrics)
                 # Saved Y is diagnostic only, never a cell-anchor fallback.
                 if geometry_source == "xfrm":
@@ -652,6 +800,7 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
                     except ValueError:
                         vertical["saved_y_emu"] = None
                 vertical["edit_as"] = anchor.get("editAs")
+                horizontal["edit_as"] = anchor.get("editAs")
                 rect = (x, y, x + width, y + height)
             except SpatialXlsxError as error:
                 raise SpatialXlsxError(
@@ -665,6 +814,7 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
                 "name": name,
                 "anchor": local_name(anchor.tag),
                 "geometry_source": geometry_source,
+                "horizontal_geometry": horizontal,
                 "vertical_geometry": vertical,
                 "bounds_emu": {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1},
                 "width_px": round((x2 - x1) / EMUS_PER_PIXEL, 3),
@@ -721,6 +871,74 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
                 )
             objects.append(obj)
     return objects
+
+
+def normalize_sheet_x(objects: list[dict]) -> None:
+    """Calibrate column-anchor X against the picture's left/right anchors."""
+    images = [obj for obj in objects if obj["type"] == "image"]
+    if len(images) != 1:
+        return
+    picture = images[0]
+    info = picture["horizontal_geometry"]
+    start = info.get("anchor_x_emu")
+    span = info.get("anchor_span_emu")
+    width = picture["bounds_emu"]["width"]
+    origin = picture["bounds_emu"]["x"]
+    absolute = [obj for obj in objects if obj["anchor"] == "absoluteAnchor"]
+    saved_origin = info.get("saved_x_emu")
+    reason = None
+    if picture["anchor"] != "twoCellAnchor" or start is None or not span or span <= 0:
+        reason = "picture has no positive independent two-cell X span"
+    elif picture["rotation_degrees"] % 360 != 0:
+        reason = "rotated picture cannot establish an unambiguous horizontal axis"
+    elif absolute and saved_origin is None:
+        reason = "absolute anchors require saved picture X for a common reference"
+    if reason:
+        for obj in objects:
+            obj["horizontal_geometry"].update(
+                calibration_status="unavailable", calibration_reason=reason)
+        return
+    ratio = Fraction(width, span)
+    for obj in objects:
+        bounds = obj["bounds_emu"]
+        horizontal = obj["horizontal_geometry"]
+        raw_x = bounds["x"]
+        if obj is picture:
+            x = origin
+        elif obj["anchor"] == "absoluteAnchor":
+            x = origin + raw_x - saved_origin
+        else:
+            anchor_start = horizontal.get("anchor_x_emu")
+            if anchor_start is None:
+                horizontal.update(calibration_status="unavailable",
+                                  calibration_reason="object column marker is unavailable")
+                continue
+            x = origin + round((anchor_start - start) * ratio)
+            object_span = horizontal.get("anchor_span_emu")
+            angle = radians(obj["rotation_degrees"])
+            rotated_span = (abs(bounds["width"] * cos(angle))
+                            + abs(bounds["height"] * sin(angle)))
+            if object_span is not None:
+                mapped_span = object_span * ratio
+                if (abs(mapped_span - bounds["width"]) > EMUS_PER_PIXEL
+                        and abs(mapped_span - rotated_span) <= EMUS_PER_PIXEL):
+                    x = origin + round(
+                        (anchor_start - start) * ratio
+                        + object_span * ratio / 2 - Fraction(bounds["width"], 2))
+                    horizontal["rotation_anchor"] = "rotated_outer_bounds"
+        bounds["x"] = x
+        obj["vertices_px"] = vertices_from_rect(
+            (x, bounds["y"], x + bounds["width"], bounds["y"] + bounds["height"]),
+            obj["rotation_degrees"])
+        horizontal.update(
+            source=("absoluteAnchor" if obj["anchor"] == "absoluteAnchor"
+                    else "normalized_column_anchor"),
+            uncalibrated_x_emu=raw_x, resolved_x_emu=x,
+            relative_x_emu=x - origin, calibration_status="applied",
+            calibration_factor=float(ratio),
+            picture_anchor_start_emu=start, picture_anchor_end_emu=start + span,
+            picture_width_emu=width,
+        )
 
 
 def normalize_sheet_y(objects: list[dict]) -> None:
@@ -818,7 +1036,9 @@ def parse_xlsx(path: Path | str) -> list[dict]:
                 # axis can accidentally borrow the other axis's geometry.
                 if sheet_part not in z.namelist():
                     raise SpatialXlsxError(f"Missing worksheet part for {name}: {sheet_part}")
-                row_metrics = VerticalRowMetrics(ET.fromstring(z.read(sheet_part)))
+                worksheet_root = ET.fromstring(z.read(sheet_part))
+                row_metrics = VerticalRowMetrics(worksheet_root)
+                column_metrics = HorizontalColumnMetrics(worksheet_root)
                 objects = []
                 for rel_type, target in relationships(z, sheet_part).values():
                     if not rel_type.endswith("/drawing"):
@@ -831,7 +1051,9 @@ def parse_xlsx(path: Path | str) -> list[dict]:
                         drawing_rels=relationships(z, drawing_part),
                         drawing_part=drawing_part, members=set(z.namelist()),
                         sheet_name=name, row_metrics=row_metrics,
+                        column_metrics=column_metrics,
                     ))
+                normalize_sheet_x(objects)
                 normalize_sheet_y(objects)
                 sheets.append({"sheet": name, "objects": objects})
             return sheets
@@ -900,6 +1122,23 @@ def format_spatial_report(workbook: Path | None, sheets: list[dict]) -> str:
                 f"宽={obj['width_px']:.3f}px 高={obj['height_px']:.3f}px"
             )
             lines.append(f"    几何来源: {obj.get('geometry_source', 'unknown')}")
+            horizontal = obj.get("horizontal_geometry", {})
+            if horizontal:
+                resolved = horizontal.get("resolved_x_emu", obj["bounds_emu"]["x"])
+                start = horizontal.get("anchor_x_emu", resolved)
+                lines.append(f"    X来源: {horizontal.get('source', 'unknown')} "
+                             f"saved={horizontal.get('saved_x_emu')} anchor={start} "
+                             f"resolved={resolved} EMU")
+                if horizontal.get("calibration_status") == "applied":
+                    lines.append(
+                        f"    X校准: k={horizontal['calibration_factor']:.9f} "
+                        f"picture_from={horizontal['picture_anchor_start_emu']} "
+                        f"picture_to={horizontal['picture_anchor_end_emu']} "
+                        f"picture_width={horizontal['picture_width_emu']} "
+                        f"before={horizontal['uncalibrated_x_emu']} "
+                        f"relative={horizontal['relative_x_emu']} EMU")
+                elif horizontal.get("calibration_status") == "unavailable":
+                    lines.append("    X校准未启用: " + horizontal["calibration_reason"])
             vertical = obj.get("vertical_geometry", {})
             if vertical:
                 resolved = vertical["resolved_y_emu"]
