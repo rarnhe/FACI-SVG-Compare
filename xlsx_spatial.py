@@ -383,9 +383,9 @@ def emu_attribute(node: ET.Element | None, key: str, label: str) -> int:
 
 
 def saved_horizontal_geometry(anchor: ET.Element, node: ET.Element) -> tuple[int, int, int, str]:
-    """Read X and original width/height, independently of vertical position.
+    """Read saved X for diagnostics/fallback and extents for both axes.
 
-    Zero X is valid. No Y field or column-width estimate is used here.
+    Cell-anchor X is resolved separately from worksheet column markers.
     """
     if local_name(anchor.tag) == "absoluteAnchor":
         off, ext = first_child(anchor, "pos"), first_child(anchor, "ext")
@@ -656,7 +656,7 @@ def drawing_objects(root: ET.Element, palette: dict[str, str],
             except SpatialXlsxError as error:
                 raise SpatialXlsxError(
                     f"Sheet '{sheet_name}', object '{name}' ({local_name(anchor.tag)}, "
-                    f"{drawing_part}): {error}; X uses saved geometry, "
+                    f"{drawing_part}): {error}; X uses column anchors with saved-transform fallback, "
                     "Y requires a resolvable row or absolute anchor."
                 ) from error
             x1, y1, x2, y2 = rect
@@ -814,8 +814,8 @@ def parse_xlsx(path: Path | str) -> list[dict]:
                 if rel is None or "worksheet" not in rel[0]:
                     raise SpatialXlsxError(f"Missing worksheet relationship for {name}")
                 sheet_part = resolve_part("xl/workbook.xml", rel[1])
-                # Only explicit row geometry is used for Y; never read
-                # column width or font metrics.
+                # Row and column metrics are parsed independently so neither
+                # axis can accidentally borrow the other axis's geometry.
                 if sheet_part not in z.namelist():
                     raise SpatialXlsxError(f"Missing worksheet part for {name}: {sheet_part}")
                 row_metrics = VerticalRowMetrics(ET.fromstring(z.read(sheet_part)))
