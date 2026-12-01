@@ -411,14 +411,20 @@ class TestStaticFrontend(unittest.TestCase):
         ):
             self.assertIn(expected,parser)
         for expected in (
-            "function drawTextboxText(group,item,worldRect)",
+            "function drawTextboxText(group,item,worldRect,layer)",
             "layoutTextboxText(layout,w,h",
             "textboxFont(part.run)",
             "context.fillText(part.text,part.x,part.y)",
+            "fontBoundingBoxAscent",
+            "fontBoundingBoxDescent",
+            "context.textBaseline='alphabetic'",
+            "textboxTextureResolution(w,h,",
+            "layer.camera.zoom*layer.scaleX*layer.renderer.getPixelRatio()",
+            "refreshTextboxTextures(performance.now())",
             "new THREE.CanvasTexture(canvas)",
             "textMesh.position.z=0.9",
             "textMesh.userData.isTextboxText=true",
-            "if(kind==='textbox') drawTextboxText(group,item,r)",
+            "if(kind==='textbox') drawTextboxText(group,item,r,layer)",
             "new THREE.EdgesGeometry(cube)",
             "new THREE.InstancedMesh(outlineCylinder,material,segments.length)",
             "mesh.frustumCulled=false",

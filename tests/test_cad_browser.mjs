@@ -474,6 +474,62 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
         }
       }
     }
+    // The actual texture must grow with CAD zoom, not merely DPR. Its
+    // mesh/world coordinates and normalized text layout must stay fixed.
+    const textureState=async()=>page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      return layers.map(layer=>{
+        const text=layer.hoverable.find(m=>m.userData.cadObject.name==='Label').parent.children.find(m=>m.userData.isTextboxText);
+        const map=text.material.map,canvas=map.image;
+        const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+        let x0=canvas.width,y0=canvas.height,x1=-1,y1=-1;
+        for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){
+          if(data[(y*canvas.width+x)*4+3]>128){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+        }
+        return {zoom:layer.camera.zoom,id:map.uuid,dimensions:[canvas.width,canvas.height],
+          ink:[x0/canvas.width,y0/canvas.height,(x1+1)/canvas.width,(y1+1)/canvas.height],
+          geometry:text.geometry.uuid,position:text.parent.position.toArray()};
+      });
+    });
+    const settleTexture=async predicate=>{
+      const until=Date.now()+10000;
+      while(Date.now()<until){
+        const state=await textureState();
+        if(predicate(state))return state;
+        await new Promise(r=>setTimeout(r,80));
+      }
+      assert.fail('Adaptive textbox texture did not settle');
+    };
+    // Wait for initial fit texture update before comparing.
+    await new Promise(r=>setTimeout(r,250));
+    const low=await textureState();
+    await page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      window.__oldTextboxDisposed=0;
+      for(const layer of layers){
+        const text=layer.hoverable.find(m=>m.userData.cadObject.name==='Label').parent.children.find(m=>m.userData.isTextboxText);
+        text.material.map.addEventListener('dispose',()=>window.__oldTextboxDisposed++);
+      }
+      layers[0].camera.zoom*=4;
+      layers[0].camera.updateProjectionMatrix();
+      layers[0].controls.update();
+    });
+    const high=await settleTexture(state=>state.every((t,i)=>t.dimensions[0]>low[i].dimensions[0]&&t.dimensions[1]>low[i].dimensions[1]));
+    assert.equal(await page.evaluate(()=>window.__oldTextboxDisposed),2);
+    for(let i=0;i<2;i++){
+      assert.equal(high[i].geometry,low[i].geometry);
+      assert.deepEqual(high[i].position,low[i].position);
+      assert.ok(high[i].dimensions[0]*high[i].dimensions[1]<=4194304);
+      assert.ok(high[i].ink.every((v,j)=>Math.abs(v-low[i].ink[j])<0.025),
+        JSON.stringify({low:low[i],high:high[i]}));
+    }
+    await page.evaluate(async zoom=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      layers[0].camera.zoom=zoom;
+      layers[0].camera.updateProjectionMatrix();
+      layers[0].controls.update();
+    },low[0].zoom);
+    await settleTexture(state=>state.every((t,i)=>t.dimensions[0]<high[i].dimensions[0]));
     // Exercise actual picking, catalog HTTP, date/axis menus and paired SVG
     // images, not just a synthetic catalog result. Distinct visible text
     // and object names prove that searches use DrawingML text.

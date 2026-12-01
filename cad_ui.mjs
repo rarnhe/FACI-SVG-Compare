@@ -182,9 +182,9 @@ export function textboxFont(run) {
     px+'px "'+(family||'Calibri')+'", "'+(east||'Microsoft YaHei')+'", sans-serif';
 }
 
-/** Calculate DrawingML run positions in the original XLSX picture coordinates.
-    A measure(text,run) callback returns reference-pixel glyph widths.
-    Text and its picture then receive the same transform in Three.js. */
+/** Calculate DrawingML run positions in original XLSX reference pixels.
+    measure(text,run) returns width, ascent and descent (alphabetic baseline).
+    A line uses the largest ascent and descent across its font runs. */
 export function layoutTextboxText(layout,width,height,measure) {
   const w=Math.max(1,Number(width)||1),h=Math.max(1,Number(height)||1);
   const margins=layout?.insets_px||{};
@@ -195,33 +195,46 @@ export function layoutTextboxText(layout,width,height,measure) {
   const paragraphs=layout?.paragraphs||[];
   const lines=[];
   let glyphs=0;
+  function metrics(text,run) {
+    const raw=measure(text,run);
+    const width=Number(typeof raw==='number'?raw:raw?.width);
+    const size=Number(run?.font_size_pt);
+    const px=Math.max(1,Math.min(500,Number.isFinite(size)&&size>0?size:11))*96/72;
+    const a=raw?.ascent,d=raw?.descent;
+    const valid=Number.isFinite(a)&&Number.isFinite(d)&&a>=0&&d>=0&&a+d>0;
+    // Only a fallback for environments without usable TextMetrics.
+    return {width:Number.isFinite(width)?Math.max(0,width):0,
+      ascent:valid?a:px*0.8,descent:valid?d:px*0.2};
+  }
   for(const paragraph of paragraphs.slice(0,500)) {
     const align=['left','center','right'].includes(paragraph?.align)
       ? paragraph.align : 'left';
-    let line={parts:[],width:0,height:0,align};
+    const newLine=()=>({parts:[],width:0,ascent:0,descent:0,align});
+    let line=newLine();
+    const include=m=>{
+      line.ascent=Math.max(line.ascent,m.ascent);
+      line.descent=Math.max(line.descent,m.descent);
+    };
     const flush=()=>{
-      lines.push({...line,height:Math.max(line.height,14)});
-      line={parts:[],width:0,height:0,align};
+      if(!line.ascent&&!line.descent) include(metrics('Hg',paragraph?.runs?.[0]||{}));
+      lines.push({...line,height:line.ascent+line.descent});
+      line=newLine();
     };
     for(const run of (paragraph?.runs||[]).slice(0,512)){
       const text=String(run?.text||'');
-      const size=Number(run?.font_size_pt);
-      const lineHeight=Math.max(14,Math.min(500,
-        (Number.isFinite(size)&&size>0?size:11)*96/72*1.25));
       for(const char of text) {
         if(++glyphs>20000) break;
-        if(char==='\n') {flush();continue;}
-        const widthPx=Number(measure(char,run));
-        const advance=Number.isFinite(widthPx)?Math.max(0,widthPx):0;
+        if(char==='\n') {include(metrics('Hg',run));flush();include(metrics('Hg',run));continue;}
+        const m=metrics(char,run),advance=m.width;
         if(line.width+advance>usable && line.parts.length) flush();
+        include(m);
         const last=line.parts[line.parts.length-1];
         if(last?.run===run) {
           last.text+=char;
           last.width+=advance;
         } else line.parts.push({text:char,run,width:advance});
         line.width+=advance;
-        line.height=Math.max(line.height,lineHeight);
-      }
+       }
       if(glyphs>20000) break;
     }
     flush();
@@ -237,12 +250,25 @@ export function layoutTextboxText(layout,width,height,measure) {
     let x=left+(line.align==='center'?Math.max(0,(usable-line.width)/2)
       :line.align==='right'?Math.max(0,usable-line.width):0);
     for(const part of line.parts){
-      commands.push({text:part.text,x,y,run:part.run});
+      commands.push({text:part.text,x,y:y+line.ascent,run:part.run});
       x+=part.width;
     }
     y+=line.height;
   }
   return commands;
+}
+
+/** Texture samples per reference pixel. Orthographic zoom * sheet scale
+ * * actual renderer pixel ratio is an upper bound on projected pixel density
+ * at every rotation. Use power-of-two tiers, with downward hysteresis.
+ * Cap the GPU dimension and total texels of each texture. */
+export function textboxTextureResolution(width,height,demand,maxTextureSize=4096,previous=0) {
+  const w=Math.max(1,width),h=Math.max(1,height);
+  const limit=Math.max(1,Math.min(4096,maxTextureSize));
+  const cap=Math.min(128,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
+  const required=Math.max(0.25,Number.isFinite(demand)?demand:1);
+  if(previous>0 && previous<=cap && required<=previous && required>previous*0.4) return previous;
+  return Math.min(cap,Math.max(0.25,2**Math.ceil(Math.log2(required))));
 }
 
 /**

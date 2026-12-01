@@ -7,7 +7,7 @@ import {
   requiredSvgRatio,canAddOverlay,SVG_COLORS,nextLegendColor,
   svgLegendName,svgSelectionKey,formatSvgTimestamp,CUBOID_FACE_OPACITY,CUBOID_SELECTED_OPACITY,
   CAD_DRAW_ORDER,cadShapeRenderOrder,cadShapeZOffset,
-  textboxFont,layoutTextboxText,
+  textboxFont,layoutTextboxText,textboxTextureResolution,
   recolorablePaint,recolorCssDeclarations,recolorSvgMarkup,
   SVG_COLOR_CHOICES,SVG_LINE_WIDTHS,SVG_LINE_TYPES,fitLegendSubmenu,nextPageZoom,mergeSvgStyle,svgCurveNodes,restyleSvgMarkup,
   cadOutlineSpec,recolorOctaveGeometry,octavePointScale,octavePointNodes,octaveLineNodes,
@@ -372,10 +372,10 @@ test('DrawingML text uses exact inset, vertical anchor, font runs and centering'
     insets_px:{left:4,right:6,top:2,bottom:2},
     paragraphs:[{align:'center',runs:[first,second]}],
   };
-  const output=layoutTextboxText(layout,100,70,()=>10);
+  const output=layoutTextboxText(layout,100,70,()=>({width:10,ascent:13,descent:3}));
   assert.deepEqual(output.map(({text,x,y,run})=>({text,x,y,color:run.color})),[
-    {text:'AB',x:34,y:25,color:'#FF0000'},
-    {text:'测',x:54,y:25,color:'#00AA00'},
+    {text:'AB',x:34,y:40,color:'#FF0000'},
+    {text:'测',x:54,y:40,color:'#00AA00'},
   ]);
 });
 
@@ -385,9 +385,9 @@ test('textbox line wraps within bounds and right-aligns second paragraph',()=>{
   const result=layoutTextboxText({
     anchor:'top',insets_px:{left:2,right:2,top:3,bottom:3},
     paragraphs:[{align:'left',runs:[r1]},{align:'right',runs:[r2]}],
-  },35,120,()=>10);
+  },35,120,()=>({width:10,ascent:13,descent:3}));
   assert.deepEqual(result.map(c=>[c.text,c.x,c.y]),[
-    ['ABC',2,3],['DE',2,23],['XY',13,43],
+    ['ABC',2,16],['DE',2,32],['XY',13,48],
   ]);
 });
 
@@ -397,10 +397,33 @@ test('textbox explicit newline and bottom anchor preserve original position',()=
     anchor:'bottom',
     insets_px:{left:0,right:0,top:4,bottom:6},
     paragraphs:[{align:'left',runs:[run]}],
-  },100,90,()=>10);
-  assert.deepEqual(out.map(x=>[x.text,x.y]),[['A',44],['B',64]]);
+  },100,90,()=>({width:10,ascent:13,descent:3}));
+  assert.deepEqual(out.map(x=>[x.text,x.y]),[['A',65],['B',81]]);
 });
 
+
+test('mixed font metrics share one baseline and retain empty line heights',()=>{
+  const small={text:'A',font_size_pt:9},large={text:'测\nB',font_size_pt:24};
+  const output=layoutTextboxText({anchor:'middle',insets_px:{top:3,bottom:7},
+    paragraphs:[{runs:[small,large]},{runs:[{...small,text:'\nZ'}]}]},100,120,
+    (text,run)=>({width:10,ascent:run.font_size_pt===24?26:9,descent:run.font_size_pt===24?7:3}));
+  // line heights 33,33,12,12; center within 110 px.
+  assert.deepEqual(output.map(c=>[c.text,c.y]),[['A',39],['测',39],['B',72],['Z',100]]);
+});
+test('font metric fallback keeps finite alphabetic baseline',()=>{
+  const out=layoutTextboxText({anchor:'top',paragraphs:[{runs:[{text:'A',font_size_pt:12}]}]},100,50,()=>10);
+  assert.equal(out[0].y,12.8);
+});
+test('textbox texture tiers track projected density and cap dimensions and area',()=>{
+  assert.equal(textboxTextureResolution(100,50,0.7),1);
+  assert.equal(textboxTextureResolution(100,50,3),4);
+  assert.equal(textboxTextureResolution(100,50,1.8,4096,4),4);
+  assert.equal(textboxTextureResolution(100,50,1.5,4096,4),2);
+  assert.equal(textboxTextureResolution(100,50,9),16);
+  const r=textboxTextureResolution(1000,1000,100);
+  assert.ok(r*r*1000000<=4194304+1e-6);
+  assert.equal(textboxTextureResolution(3000,50,100,1024),1024/3000);
+});
 
 test('SVG legend independent styles, original restoration and strict validation',()=>{
   const base=mergeSvgStyle({color:'#4F99CF'});

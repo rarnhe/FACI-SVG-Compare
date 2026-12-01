@@ -11,7 +11,7 @@ import {
   rectangleHasAltText, planarOutlineVertices,
   CUBOID_FACE_OPACITY, CUBOID_SELECTED_OPACITY,
   CAD_DRAW_ORDER, cadShapeRenderOrder, cadShapeZOffset,
-  textboxFont, layoutTextboxText,
+  textboxFont, layoutTextboxText, textboxTextureResolution,
 } from './cad_ui.mjs';
 
 const EMU_TO_PX = 1 / 9525;
@@ -30,7 +30,22 @@ function cadMetricsKey() {
   return [effectivePixelRatio(),window.devicePixelRatio,pageZoom,...layers.flatMap(l=>[l.stage.clientWidth,l.stage.clientHeight,l.stage.getBoundingClientRect().width,l.stage.getBoundingClientRect().height])].join(':');
 }
 const textTextures = [];
-let lastRenderRatio = 0;
+let lastTextMetrics = '';
+let textMetricsChangedAt = 0;
+let textRefreshPending = false;
+function refreshTextboxTextures(now) {
+  const key=layers.map(l=>[l.camera.zoom,l.scaleX,l.renderer.getPixelRatio()].join(':')).join('|');
+  if(key!==lastTextMetrics) {
+    lastTextMetrics=key;
+    textMetricsChangedAt=now;
+    textRefreshPending=true;
+  }
+  // Wheel/resize bursts coalesce; no texture is redrawn per animation frame.
+  if(textRefreshPending && now-textMetricsChangedAt>=120) {
+    textRefreshPending=false;
+    for(const refresh of textTextures) refresh();
+  }
+}
 function effectivePixelRatio() {
   return Math.min(2,Math.max(0.1,(window.devicePixelRatio||1)*pageZoom));
 }
@@ -217,7 +232,7 @@ function makePlanarOutline(kind,w,h,outline,layer) {
   return makeOutline(planarOutlineVertices(kind,w,h).map(p=>new THREE.Vector3(...p)),outline,layer);
 }
 
-function drawTextboxText(group,item,worldRect) {
+function drawTextboxText(group,item,worldRect,layer) {
   if(!item.text) return;
   const w=Math.max(1,item.bounds_emu.width*EMU_TO_PX);
   const h=Math.max(1,item.bounds_emu.height*EMU_TO_PX);
@@ -228,41 +243,52 @@ function drawTextboxText(group,item,worldRect) {
         font_size_pt:11,color:'#000000'}],
     })),
   };
-  // Bounded CanvasTexture avoids blurry text and unbounded WebGL textures
-  // from exceptionally large DrawingML objects.
-  const resolutionFor=ratio=>Math.min(2.5,4096/w,4096/h,ratio);
-  function makeTexture(resolution) {
-  const canvas=document.createElement('canvas');
-  canvas.width=Math.max(1,Math.ceil(w*resolution));
-  canvas.height=Math.max(1,Math.ceil(h*resolution));
-  const context=canvas.getContext('2d');
-  if(!context) return;
-  context.scale(resolution,resolution);
-  context.textBaseline='top';
-  const widths=new Map();
+  // Measure once in reference pixels, independent of DPR/zoom. All
+  // runs share an alphabetic baseline and font-box ascent/descent.
+  const measuring=document.createElement('canvas').getContext('2d');
+  if(!measuring) return;
+  measuring.textBaseline='alphabetic';
+  const measured=new Map();
   const commands=layoutTextboxText(layout,w,h,(text,run)=>{
     const font=textboxFont(run);
-    context.font=font;
     const key=font+'\u0000'+text;
-    if(!widths.has(key)) widths.set(key,context.measureText(text).width);
-    return widths.get(key);
+    if(!measured.has(key)) {
+      measuring.font=font;
+      const m=measuring.measureText(text);
+      const sample=measuring.measureText('Hg国');
+      const ascent=Math.max(0,m.fontBoundingBoxAscent??sample.actualBoundingBoxAscent??0,m.actualBoundingBoxAscent??0);
+      const descent=Math.max(0,m.fontBoundingBoxDescent??sample.actualBoundingBoxDescent??0,m.actualBoundingBoxDescent??0);
+      measured.set(key,{width:m.width,ascent,descent});
+    }
+    return measured.get(key);
   });
-  context.save();
-  context.beginPath();
-  context.rect(0,0,w,h);
-  context.clip();
-  for(const part of commands) {
-    context.font=textboxFont(part.run);
-    context.fillStyle=/^#[\da-f]{6}$/i.test(part.run?.color||'')
-      ? part.run.color : '#000000';
-    context.fillText(part.text,part.x,part.y);
+  const resolutionFor=previous=>textboxTextureResolution(w,h,
+    layer.camera.zoom*layer.scaleX*layer.renderer.getPixelRatio(),
+    layer.renderer.capabilities.maxTextureSize,previous);
+  function makeTexture(resolution) {
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.floor(w*resolution));
+    canvas.height=Math.max(1,Math.floor(h*resolution));
+    const context=canvas.getContext('2d');
+    if(!context) return;
+    context.scale(canvas.width/w,canvas.height/h);
+    context.textBaseline='alphabetic';
+    context.save();
+    context.beginPath();
+    context.rect(0,0,w,h);
+    context.clip();
+    for(const part of commands) {
+      context.font=textboxFont(part.run);
+      context.fillStyle=/^#[\da-f]{6}$/i.test(part.run?.color||'')
+        ? part.run.color : '#000000';
+      context.fillText(part.text,part.x,part.y);
+    }
+    context.restore();
+    const texture=new THREE.CanvasTexture(canvas);
+    texture.colorSpace=THREE.SRGBColorSpace;
+    return texture;
   }
-  context.restore();
-  const texture=new THREE.CanvasTexture(canvas);
-  texture.colorSpace=THREE.SRGBColorSpace;
-  return texture;
-  }
-  let resolution=resolutionFor(effectivePixelRatio());
+  let resolution=resolutionFor(0);
   const texture=makeTexture(resolution);
   if(!texture) return;
   const textMesh=new THREE.Mesh(
@@ -277,9 +303,12 @@ function drawTextboxText(group,item,worldRect) {
   textMesh.position.z=0.9;
   textMesh.userData.isTextboxText=true;
   group.add(textMesh);
-  textTextures.push(ratio=>{
-    const next=resolutionFor(ratio);
-    if(Math.abs(next-resolution)<0.1) return;
+  textTextures.push(()=>{
+    const next=resolutionFor(resolution);
+    if(next===resolution) return;
+    const image=textMesh.material.map.image;
+    if(Math.max(1,Math.floor(w*next))===image.width &&
+       Math.max(1,Math.floor(h*next))===image.height) {resolution=next;return;}
     const replacement=makeTexture(next);
     if(!replacement) return;
     textMesh.material.map.dispose();
@@ -389,7 +418,7 @@ function drawShape(layer,item,rectangles=[]) {
       new THREE.Vector3(hw,-hh,0.8),new THREE.Vector3(-hw,-hh,0.8),
     ];
     if(outline) group.add(...makeOutline(vertices,outline,layer));
-    if(kind==='textbox') drawTextboxText(group,item,r);
+    if(kind==='textbox') drawTextboxText(group,item,r,layer);
   }
   // Explicit render order overrides the reversed transparent-object
   // distance sort during rotation. All materials are transparent and
@@ -770,10 +799,6 @@ function resizeCadLayers() {
       layer.camera.zoom=baseFitScale*userCadZoom;
       layer.camera.updateProjectionMatrix();
       layer.controls.update();
-    }
-    if(lastRenderRatio!==ratio) {
-      for(const refresh of textTextures) refresh(ratio);
-      lastRenderRatio=ratio;
     }
   } finally {syncing=false;}
 }
@@ -1709,6 +1734,7 @@ async function applyWorkbookUpdate(data) {
     const transforms=pictureLayerScales(bounds);
 
     textTextures.length=0;
+    lastTextMetrics='';
     for(let i=0;i<layers.length;i++) {
       const layer=layers[i],layerData=data.layers[i]||{};
       for(const child of [...layer.scene.children]) {
@@ -1857,6 +1883,7 @@ function animate() {
   requestAnimationFrame(animate);
   // DPR-only transitions and delayed native browser layout are also covered.
   if(cadMetricsKey()!==lastCadMetrics) resizeCadLayers();
+  refreshTextboxTextures(performance.now());
   for(const layer of layers) {
     updateLayerOutlines(layer);
     layer.renderer.render(layer.scene,layer.camera);
