@@ -595,15 +595,17 @@ class TestGeometry(unittest.TestCase):
         obj=self.parse(one_cell(child))[0]["objects"][0]
         self.assertEqual(obj["bounds_emu"],{"x":0,"y":0,"width":381000,"height":381000})
 
-    def test_missing_malformed_and_stale_xfrm_y_are_ignored(self):
+    def test_column_anchor_x_and_row_anchor_y_ignore_stale_xfrm_offsets(self):
         for off in ('x="95250"', 'x="95250" y="invalid"', 'x="95250" y="99999999"'):
             child=shape().replace('<a:xfrm rot="0"/>',
                 f'<a:xfrm><a:off {off}/><a:ext cx="381000" cy="381000"/></a:xfrm>')
-            for raw,expected in ((two_cell(child,start_y=82,end_y=152),82*9525),
-                                 (one_cell(child),0)):
-                with self.subTest(off=off):
+            cases=((two_cell(child,start_y=82,end_y=152),95250,82*9525),
+                   (one_cell(child),0,0))
+            for raw,expected_x,expected_y in cases:
+                with self.subTest(off=off,expected_x=expected_x):
                     obj=self.parse(raw)[0]["objects"][0]
-                    self.assertEqual(obj["bounds_emu"],{"x":95250,"y":expected,"width":381000,"height":381000})
+                    self.assertEqual(obj["bounds_emu"],
+                        {"x":expected_x,"y":expected_y,"width":381000,"height":381000})
                     self.assertEqual(obj["vertical_geometry"]["source"],"row_anchor")
         self.assertFalse(hasattr(spatial,"drawing_rect"))
         self.assertFalse(hasattr(spatial,"vertical_rect"))

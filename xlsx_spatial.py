@@ -520,7 +520,7 @@ def emu_attribute(node: ET.Element | None, key: str, label: str) -> int:
         raise SpatialXlsxError(f"invalid integer {label}@{key}: {node.attrib[key]!r}") from error
 
 
-def saved_horizontal_geometry(anchor: ET.Element, node: ET.Element) -> tuple[int, int, int, str]:
+def saved_horizontal_geometry(anchor: ET.Element, node: ET.Element) -> tuple[int | None, int, int, str]:
     """Read saved X for diagnostics/fallback and extents for both axes.
 
     Cell-anchor X is resolved separately from worksheet column markers.
