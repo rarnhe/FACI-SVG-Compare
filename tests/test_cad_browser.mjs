@@ -515,7 +515,9 @@ test('Chromium preserves XLSX anchor aspect, rotated corners, text and square pr
       window.__oldTextboxDisposed=0;
       for(const layer of layers){
         const text=layer.hoverable.find(m=>m.userData.cadObject.name==='Label').parent.children.find(m=>m.userData.isTextboxText);
-        text.material.map.addEventListener('dispose',()=>window.__oldTextboxDisposed++);
+        const oldMap=text.material.map;
+        const dispose=oldMap.dispose.bind(oldMap);
+        oldMap.dispose=()=>{window.__oldTextboxDisposed++;dispose();};
       }
       layers[0].camera.zoom*=4;
       layers[0].camera.updateProjectionMatrix();
