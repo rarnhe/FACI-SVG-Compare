@@ -18,11 +18,26 @@ from pptx_fixture import fixture
 DIST = Path(__file__).resolve().parents[1] / "dist"
 
 
+def check_windows_gui(binary):
+    # The PE subsystem determines whether Windows allocates a console on launch.
+    with binary.open("rb") as exe:
+        exe.seek(0x3C)
+        pe = int.from_bytes(exe.read(4), "little")
+        exe.seek(pe)
+        assert exe.read(4) == b"PE\0\0"
+        exe.seek(pe + 4 + 20 + 68)  # signature, COFF header, Subsystem offset
+        subsystem = int.from_bytes(exe.read(2), "little")
+        assert subsystem == 2, f"Expected Windows GUI, found PE subsystem {subsystem}"
+    print("PASS: Windows GUI subsystem (no console)")
+
+
 def check(binary=None):
     with TemporaryDirectory() as folder:
         root = Path(folder) / "图纸 test"
         root.mkdir()
         if binary:
+            if sys.platform == "win32":
+                check_windows_gui(binary)
             program = shutil.copy2(binary, root)
             command = [program]
             data = root

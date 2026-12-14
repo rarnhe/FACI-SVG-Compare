@@ -26,7 +26,7 @@ python -m pip install -r requirements.txt
 python -m FACI-SVG-Compare
 ```
 
-或进入仓库根目录执行 `python __main__.py`。启动时逐步输出 PPTX 解析、几何校验、背景加载和 HTTP 监听耗时。看到 `HTTP ready` 后可直接访问终端打印的网址。浏览器启动和坐标报告均在后台执行。
+或进入仓库根目录执行 `python __main__.py`。启动时逐步输出 PPTX 解析、几何校验、背景加载和 HTTP 监听耗时。看到 `HTTP ready` 后可直接访问终端打印的网址。浏览器在后台启动。终端不再打印图纸路径、图元名称、坐标、文字、颜色等属性报告。
 
 启动时先同步同名 XLSX，再打开页面。页面打开期间每 1.5 秒分别检查 PPTX 和 XLSX 的文件变化。保存 PPTX 后刷新图纸、校验新测点并补充备注行。保存 XLSX 后更新已展开的备注面板，保留相机、曲线和图例。若 Excel 尚未写完或文件格式异常，会保留上次可用备注并提示重试。
 
@@ -59,7 +59,7 @@ assets/
 | --- | --- | --- |
 | BODYv2 | 20260704101627 | 满载复测 |
 
-不同页面、测点和方向共用相同文本框名与时间的备注。仅编辑 C 列，保存后等待下一次自动刷新即可。没有新记录时不重写表格。已存在的历史行会保留。若表格被锁定、键重复或格式不符，请查看终端的 XLSX 警告，修正后再右键检索。
+不同页面、测点和方向共用相同文本框名与时间的备注。仅编辑 C 列，保存后等待下一次自动刷新即可。没有新记录时不重写表格。已存在的历史行会保留。若表格被锁定、键重复或格式不符，请查看页面上的 XLSX 警告，修正后再右键检索。
 
 ## 使用方法与 CAD 联动
 
@@ -122,7 +122,11 @@ HTML 已内嵌 Three.js、OrbitControls 和所有项目 JavaScript，运行时�
 
 ### 2. 在 Windows 上准备构建环境
 
-以下命令在 **CMD** 中执行。假设仓库位于 `D:\Projects\FACI-SVG-Compare`，请按实际路径修改。建议使用 64 位 Python 3.12 或 3.14 和 Node.js 24 以上。已能直接使用 node 和 npm 时可略过 PATH 这一行。
+以下命令在 **CMD** 中执行。假设仓库位于 `D:\Projects\FACI-SVG-Compare`，按实际路径调整。构建脚本固定使用 `..\python-3.14.6-embed-amd64\python.exe`，忽略虚拟环境和 PATH 中的其他解释器。
+
+下载 [Python 3.14.6 的 Windows embeddable package (64-bit)](https://www.python.org/downloads/release/python-3146/)，解压到 `D:\Projects\python-3.14.6-embed-amd64`。如果已在该嵌入版中装好依赖，可跳过安装步骤。
+
+全新解压时，在 `python314._pth` 中单独添加一行 `Lib\site-packages`，保留已有内容。用常规的 64 位 Python 3.14 将构建依赖安装到这个目录。下面的 `python` 指带 pip 的常规解释器。Node.js 建议使用 24 以上版本，已能使用 node 和 npm 时可略过 PATH 这一行。
 
 ```bat
 cd /d D:\Projects\FACI-SVG-Compare
@@ -130,12 +134,11 @@ set "PATH=C:\Users\User\Projects\node-v26.15.0-win-x64;%PATH%"
 node --version
 npm --version
 python --version
-python -m venv .venv
-call .venv\Scripts\activate.bat
-python -m pip install -r requirements-build.txt
+python -m pip install --target "..\python-3.14.6-embed-amd64\Lib\site-packages" -r requirements-build.txt
+..\python-3.14.6-embed-amd64\python.exe -c "import PyInstaller, tornado, openpyxl; print('OK')"
 ```
 
-`requirements-build.txt` 引入 `requirements.txt` 中的 Tornado 和 openpyxl，并额外安装 PyInstaller。只运行 Python 版本时安装 `requirements.txt` 即可。每次打开新的 CMD 窗口后重新激活虚拟环境。
+`requirements-build.txt` 引入 `requirements.txt` 中的 Tornado 和 openpyxl，并额外安装 PyInstaller。只运行 Python 源码时，按快速开始中的步骤安装 `requirements.txt` 即可。
 
 ### 3. 将 JavaScript 打包进单个 HTML
 
@@ -162,7 +165,7 @@ python dist\__main__.py
 call scripts\build-exe.bat
 ```
 
-请在已经打开的 CMD 窗口里运行。PowerShell 用户可以执行 `cmd.exe /d /c "call scripts\build-exe.bat"`。脚本使用 ANSI 兼容的纯 ASCII 字符、无 BOM、CRLF 换行。启动时立即显示 `[FACI] Starting Windows EXE build...`，之后依次检查项目文件、显示 Python 和依赖版本、运行 PyInstaller、检查 EXE 大小并打印完整路径。脚本优先使用已激活的虚拟环境，其次使用仓库的 `.venv`，最后尝试 PATH 中的 `python.exe`。
+请在已经打开的 CMD 窗口里运行。PowerShell 用户可以执行 `cmd.exe /d /c "call scripts\build-exe.bat"`。脚本使用 ANSI 兼容的纯 ASCII 字符、无 BOM、CRLF 换行。启动时立即显示 `[FACI] Starting Windows EXE build...`，之后依次检查项目文件、显示 Python 和依赖版本、运行 PyInstaller、检查 EXE 大小并打印完整路径。若缺少指定的解释器，脚本会打印缺失路径并退出。
 
 如需排查，请在 CMD 中分别执行以下三行。第一行会将输出保存到仓库根目录的日志中，执行期间控制台不会显示进度。
 
@@ -172,15 +175,15 @@ echo ExitCode=%ERRORLEVEL%
 type build-exe.log
 ```
 
-退出码为 0 表示成功。若缺少 HTML，请重新执行第 3 步。若缺少 Python 包，请使用脚本打印出的解释器和安装命令。若 PyInstaller 报拒绝访问，请关闭正在运行的旧版 EXE 后重试。
+退出码为 0 表示成功。若缺少 HTML，请重新执行第 3 步。若缺少 Python 包，请检查第 2 步的依赖目录和路径设置。若 PyInstaller 报拒绝访问，请关闭正在运行的旧版 EXE 后重试。
 
 也可以直接使用同等的 PyInstaller 命令：
 
 ```bat
-python -m PyInstaller --noconfirm --clean --onefile --console --name FACI-SVG-Compare --add-data "dist\index.html:." __main__.py
+..\python-3.14.6-embed-amd64\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name FACI-SVG-Compare --add-data "dist\index.html:." __main__.py
 ```
 
-生成的 `dist\FACI-SVG-Compare.exe` 已包含 Python 运行时、运行依赖和打包后的 HTML。目标电脑只需支持 WebGL 的浏览器。保留控制台用于查看启动耗时和错误，按 Ctrl+C 停止服务。
+生成的 `dist\FACI-SVG-Compare.exe` 已包含 Python 运行时、运行依赖和打包后的 HTML。目标电脑只需支持 WebGL 的浏览器。双击 EXE 会在后台启动服务并打开浏览器，不会弹出黑色控制台窗口。图纸校验失败、端口冲突或浏览器无法打开时，程序会弹窗提示。关闭浏览器标签页后服务仍会运行，再次双击可重新打开页面。如需停止服务，请在任务管理器中结束对应的 `FACI-SVG-Compare.exe` 进程树。
 
 ### 5. 部署与验证
 
@@ -196,7 +199,7 @@ python -m PyInstaller --noconfirm --clean --onefile --console --name FACI-SVG-Co
 
 即使快捷方式的起始位置不同，EXE 也会从自身所在目录读取数据。请勿将旧版同名 Excel 图纸当作备注表。双击后默认打开本地网页。如果 8080 端口已被其他程序占用，可在 CMD 中执行 `set PORT=8081` 后运行 EXE。切换工程目录前，请先关闭原有服务或改用另一个端口。
 
-构建完成后，可从仓库根目录执行以下命令验证双文件版和 EXE。测试会复制程序到独立临时目录，创建两页 PPTX，检查自动生成 XLSX、读取备注与 HTTP 接口，不读取实际工程数据。
+构建完成后，可从仓库根目录执行以下命令验证双文件版和 EXE。测试会复制程序到独立临时目录，创建两页 PPTX，检查 EXE 的 Windows GUI 子系统、自动生成 XLSX、读取备注与 HTTP 接口，不读取实际工程数据。
 
 ```bat
 python tests\check_distribution.py dist\FACI-SVG-Compare.exe

@@ -682,7 +682,7 @@ def select_assets_pptx(directory: Path | str) -> Path:
     ) if directory.is_dir() else []
     if len(candidates) != 1:
         raise SpatialPptxError(
-            f"assets/ expected one PPTX, found {len(candidates)} ({', '.join(p.name for p in candidates)}); "
+            f"{directory} expected one PPTX, found {len(candidates)} ({', '.join(p.name for p in candidates)}); "
             "keep exactly one .pptx file."
         )
     return candidates[0]
@@ -701,51 +701,6 @@ def validate_two_layer_workbook(sheets: list[dict]) -> None:
                 f"Slide '{sheet['sheet']}' must contain exactly 1 image; "
                 f"found {len(images)}."
             )
-
-
-def format_spatial_report(workbook: Path | None, sheets: list[dict]) -> str:
-    if workbook is None:
-        return "[PPTX] assets/ 中未发现 .pptx 文件，跳过空间坐标解析。"
-    lines = [
-        f"[PPTX] 读取: {workbook}",
-        "[坐标系] 每页幻灯片左上角为 (0, 0)；X 向右，Y 向下；单位: px (96 DPI 参考像素)",
-    ]
-    for sheet in sheets:
-        images = sum(obj["type"] == "image" for obj in sheet["objects"])
-        lines.append(f"[Slide: {sheet['sheet']}] 图片 {images}，形状 {len(sheet['objects']) - images}")
-        for obj in sheet["objects"]:
-            lines.append(
-                f"  {obj['type'].upper()}: {obj['name']}  "
-                f"宽={obj['width_px']:.3f}px 高={obj['height_px']:.3f}px"
-            )
-            if obj["type"] == "image" and "picture_crop" in obj:
-                crop = obj["picture_crop"]
-                lines.append("    图片裁剪 srcRect: " + " ".join(
-                    f"{key}={value}" for key, value in crop.items()))
-            for title, point in zip(("左上", "右上", "右下", "左下"), obj["vertices_px"]):
-                lines.append(f"    {title}: ({point['x']:.3f}, {point['y']:.3f}) px")
-            if obj["rotation_degrees"]:
-                lines.append(
-                    f"    旋转: {obj['rotation_degrees']:.3f}°"
-                    "（顶点已旋转，宽高是未旋转包围框）"
-                )
-            if obj["type"] == "shape":
-                if obj.get("text"):
-                    lines.append("    文字: " + obj["text"].replace("\n", " / "))
-                alt = obj.get("alt_text", {})
-                if alt.get("title") or alt.get("description"):
-                    parts = []
-                    if alt.get("title"):
-                        parts.append("[标题: " + alt["title"].replace("\n", " / ") + "]")
-                    if alt.get("description"):
-                        parts.append(alt["description"].replace("\n", " / "))
-                    lines.append("    替换文字: " + " ".join(parts))
-                colors = obj["colors"]
-                lines.append(
-                    f"    颜色: 背景={colors['fill']} "
-                    f"轮廓={colors['outline']}"
-                )
-    return "\n".join(lines)
 
 
 # CAD geometry validation
@@ -1461,6 +1416,11 @@ def existing_server_is_ours() -> bool:
         return False
 
 
+def show_windows_error(message: str) -> None:
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, message, "FACI-SVG-Compare", 0x10)
+
+
 def open_viewer(url: str) -> None:
     if os.environ.get("NO_BROWSER") != "1":
         try:
@@ -1468,7 +1428,10 @@ def open_viewer(url: str) -> None:
                 return
         except (OSError, webbrowser.Error) as error:
             print(f"[FACI] Browser error: {error}", flush=True)
-        print(f"[FACI] Open this URL manually: {url}", flush=True)
+        if FROZEN and sys.platform == "win32":
+            show_windows_error(f"无法自动打开浏览器，请手动访问以下网址。\n{url}")
+        else:
+            print(f"[FACI] Open this URL manually: {url}", flush=True)
 
 
 def console_message(localized: str, fallback: str, stream) -> str:
@@ -1479,22 +1442,6 @@ def console_message(localized: str, fallback: str, stream) -> str:
     except (UnicodeEncodeError, LookupError):
         return fallback
     return localized
-
-def print_spatial_report(workbook, sheets):
-    """Print all PPTX objects; protect output in non-Unicode Windows consoles."""
-    rendered = format_spatial_report(workbook, sheets)
-    encoding = sys.stdout.encoding or "utf-8"
-    try:
-        rendered.encode(encoding)
-    except (UnicodeEncodeError, LookupError):
-        rendered = rendered.encode(encoding, errors="backslashreplace").decode(encoding)
-    print(rendered, flush=True)
-
-
-async def launch_viewer(url, workbook, sheets):
-    # Neither a slow desktop browser nor a large coordinate dump can hold up HTTP.
-    await asyncio.to_thread(open_viewer, url)
-    await asyncio.to_thread(print_spatial_report, workbook, sheets)
 
 
 def main():
@@ -1560,6 +1507,10 @@ def main():
             ), flush=True)
             open_viewer(url)
             return
+        if FROZEN and sys.platform == "win32":
+            raise SystemExit(
+                f"端口 {HOST}:{PORT} 已被占用。请关闭占用端口的程序，或设置 PORT=8081 后重试。"
+            ) from None
         raise SystemExit(console_message(
             f"端口已被占用 (Port already in use)：{HOST}:{PORT}。"
             "可能仍运行旧版服务器。请在旧终端按 Ctrl+C 后重新运行；"
@@ -1571,7 +1522,7 @@ def main():
     stage("HTTP ready")
     print("Three.js + Tornado viewer:", url, flush=True)
     loop = IOLoop.current()
-    loop.spawn_callback(launch_viewer, url, workbook, spatial_sheets)
+    loop.spawn_callback(asyncio.to_thread, open_viewer, url)
     try:
         loop.start()
     except KeyboardInterrupt:
@@ -1585,6 +1536,5 @@ if __name__ == "__main__":
         main()
     except SystemExit as error:
         if FROZEN and sys.platform == "win32" and error.code:
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(None, str(error), "FACI-SVG-Compare", 0x10)
+            show_windows_error(str(error))
         raise

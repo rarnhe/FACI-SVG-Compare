@@ -50,9 +50,10 @@ class TestStartupWithPptx(TestCase):
             for filename in ["~$CAD.pptx", "CAD.xlsx", "CAD.json"]:
                 (assets/filename).write_bytes(b"unrelated")
             output=self.run_entrypoint(assets)
-            self.assertIn("CAD.PPTX",output)
+            self.assertNotIn("CAD.PPTX", output)
             self.assertIn("Three.js + Tornado viewer:",output)
-            self.assertIn("左上",output)
+            for detail in ("[PPTX]", "[Slide:", "左上", "矩形14", "图片12", "颜色:", "宽="):
+                self.assertNotIn(detail, output)
             self.assertEqual((assets/"CAD.xlsx").read_bytes(),b"unrelated")
 
     def test_bad_inputs_stop_before_server(self):
@@ -125,3 +126,17 @@ class TestStartupWithPptx(TestCase):
               redirect_stdout(output)):
             app.open_viewer("http://localhost:8080/")
         self.assertIn("Open this URL manually: http://localhost:8080/", output.getvalue())
+
+    def test_windowed_browser_failure_shows_address_without_console(self):
+        import os
+        url = "http://localhost:8080/"
+        with (patch.dict(os.environ, NO_BROWSER="0"),
+              patch.object(app, "FROZEN", True),
+              patch.object(sys, "platform", "win32"),
+              patch.object(sys, "stdout", None),
+              patch.object(sys, "stderr", None),
+              patch.object(app.webbrowser, "open", return_value=False),
+              patch.object(app, "show_windows_error") as alert):
+            app.open_viewer(url)
+        alert.assert_called_once()
+        self.assertIn(url, alert.call_args.args[0])

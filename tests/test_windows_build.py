@@ -18,6 +18,14 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertTrue(raw.endswith(b"\r\n"))
         self.assertEqual(raw, b"\r\n".join(raw.splitlines()) + b"\r\n")
 
+    def test_fixed_embedded_python_and_windowed_build(self):
+        script = SCRIPT.read_text(encoding="ascii")
+        assignments = [line for line in script.splitlines() if 'set "FACI_PYTHON=' in line]
+        self.assertEqual(assignments, [r'set "FACI_PYTHON=..\python-3.14.6-embed-amd64\python.exe"'])
+        self.assertIn('"%FACI_PYTHON%" -u -m PyInstaller', script)
+        self.assertIn("--windowed", script)
+        self.assertNotIn("--console", script)
+
     @unittest.skipUnless(os.name == "nt", "requires Windows CMD")
     def test_missing_and_empty_html_are_reported_from_another_directory(self):
         with TemporaryDirectory() as tmp:
