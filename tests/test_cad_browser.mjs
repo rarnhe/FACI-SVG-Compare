@@ -495,8 +495,27 @@ test('Chromium preserves PPTX anchor aspect, rotated corners, text and square pr
       }
       assert.fail('Adaptive textbox texture did not settle');
     };
-    // Wait for initial fit texture update before comparing.
-    await new Promise(r=>setTimeout(r,250));
+    // The viewer coalesces updates on animation frames. Slow software WebGL
+    // can miss a wall-clock delay, so wait for both textures to meet the
+    // fitted cameras' sampling demand before observing their disposal.
+    const fitted=async()=>page.evaluate(async()=>{
+      const {layers}=await import('/viewer/cad_viewer.js');
+      const {textboxTextureResolution}=await import('/viewer/cad_ui.mjs');
+      return layers.length===2 && layers.every(layer=>{
+        const label=layer.hoverable.find(m=>m.userData.cadObject.name==='Label');
+        const text=label.parent.children.find(m=>m.userData.isTextboxText);
+        const canvas=text.material.map.image;
+        const {width_px:w,height_px:h}=label.userData.cadObject;
+        const demand=layer.camera.zoom*layer.scaleX*layer.renderer.getPixelRatio();
+        const scale=textboxTextureResolution(w,h,demand,layer.renderer.capabilities.maxTextureSize,canvas.width/w);
+        return canvas.width===Math.floor(w*scale) && canvas.height===Math.floor(h*scale);
+      });
+    });
+    const fitDeadline=Date.now()+15000;
+    while(!await fitted()) {
+      assert.ok(Date.now()<fitDeadline,'Initial fitted textbox textures did not settle');
+      await new Promise(resolve=>setTimeout(resolve,80));
+    }
     const low=await textureState();
     await page.evaluate(async()=>{
       const {layers}=await import('/viewer/cad_viewer.js');
