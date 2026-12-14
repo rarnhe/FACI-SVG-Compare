@@ -75,6 +75,18 @@ def check(binary=None):
                 else:
                     proc.terminate()
                 proc.wait(timeout=15)
+            if sys.platform == "win32" and binary:
+                # The one-file bootloader and child can release their image
+                # handles slightly after taskkill reports success.
+                deadline = time.monotonic()+15
+                while True:
+                    try:
+                        Path(program).unlink()
+                        break
+                    except PermissionError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(.15)
 
 
 if __name__ == "__main__":

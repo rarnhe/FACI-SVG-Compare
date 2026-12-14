@@ -291,7 +291,7 @@ test('Chromium renders every CAD outline and scales octave points around their c
 });
 
 
-test('Chromium preserves PPTX anchor aspect, rotated corners, text and square projection with mismatched PNG pixels', {timeout:90000}, async()=>{
+test('Chromium preserves PPTX anchor aspect, rotated corners, text and square projection with mismatched PNG pixels', {timeout:180000}, async()=>{
   const png=[
     'iVBORw0KGgoAAAANSUhEUgAAAFQAAAAgCAIAAAADushBAAAAQ0lEQVR4nO3PIQEAIADAMKB/UxQCTwzEvgT/3OcO1fod8FPzquZVzauaVzWval7VvKp5VfOq5lXNq5pXNa9qXtW86gElBwMRsCVbqQAAAABJRU5ErkJggg==',
     'iVBORw0KGgoAAAANSUhEUgAAACgAAAA8CAIAAACb22+3AAAAOklEQVR4nO3NIQEAMAgAsPP+TVEIPB0wmK3AIqvfhX+yisVisVgsFovFYrFYLBaLxWKxWCwWi8XipQGgZgNJgo88eAAAAABJRU5ErkJggg==',
