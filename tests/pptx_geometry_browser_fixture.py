@@ -79,6 +79,7 @@ def main():
         app.STATIC_DIR=base
         state=app.build_workbook_snapshot(book,sheets,assets,spatial.workbook_signature(book))
         state["generation"]=0
+        app.refresh_notes(book,assets,sheets)
         notes=book.with_suffix(".xlsx")
         wb=load_workbook(notes)
         assert wb.active.max_row==3

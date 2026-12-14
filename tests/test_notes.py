@@ -78,3 +78,10 @@ class NotesTests(TestCase):
         cell = load_workbook(self.path).active["A1"]
         self.assertEqual(cell.data_type,"s")
         self.assertEqual(cell.value,"=1+1")
+
+    def test_obsolete_pptx_scan_cannot_create_notes(self):
+        signature = notes.workbook_signature(self.deck)
+        self.deck.write_bytes(b"new version")
+        catalog = {"folder":self.key[0], "pairs":{self.key[1]:{"X":1}}}
+        notes.refresh_notes(self.deck, self.root, [], catalog, signature=signature)
+        self.assertFalse(self.path.exists())

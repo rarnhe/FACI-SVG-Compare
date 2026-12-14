@@ -6,11 +6,15 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-from openpyxl import Workbook, load_workbook
+from threading import Lock
+
+_write_lock = Lock()
 
 if __package__:
+    from .pptx_spatial import workbook_signature
     from .cad_svg_catalog import build_ellipse_svg_catalog
 else:
+    from pptx_spatial import workbook_signature
     from cad_svg_catalog import build_ellipse_svg_catalog
 
 
@@ -34,6 +38,8 @@ def catalog_keys(catalog):
 
 def sync_notes(path: Path, keys):
     """Validate before writing. Avoid replacing unrelated or concurrently edited files."""
+    from openpyxl import Workbook, load_workbook
+
     if path.is_symlink():
         raise ValueError("Unexpected notes symlink")
     original = path.read_bytes() if path.exists() else None
@@ -86,7 +92,7 @@ def sync_notes(path: Path, keys):
         book.close()
 
 
-def refresh_notes(deck, asset_dir, sheets, catalog=None):
+def refresh_notes(deck, asset_dir, sheets, catalog=None, *, signature=None):
     """Scan once per geometry update, or just the clicked sensor on demand."""
     if not deck:
         return {}
@@ -102,7 +108,12 @@ def refresh_notes(deck, asset_dir, sheets, catalog=None):
             keys = catalog_keys(catalog)
         if not keys:
             return {}
-        rows = sync_notes(deck.with_suffix(".xlsx"), keys)
+        # A click may finish while a full scan is in progress. Serialize only
+        # the read/merge/replace, and discard obsolete PPTX scans.
+        with _write_lock:
+            if signature is not None and workbook_signature(deck) != signature:
+                return {}
+            rows = sync_notes(deck.with_suffix(".xlsx"), keys)
         return {stamp: rows[folder, stamp] for folder, stamp in keys if rows[folder, stamp]}
     except Exception as error:
         # Excel locks and invalid workbooks must not disable the CAD viewer.

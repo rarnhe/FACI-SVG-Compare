@@ -35,7 +35,7 @@ def format_report(result, seconds, exception=None):
         "DrawingML geometry, text, styles, collision detection, hot reload and invalid input recovery.",
         "",
         "It also checks paired SVG and CSV lookup, incremental XLSX notes, private Office files, "
-        "removed scene endpoints, Tornado startup and HTTP behavior.",
+        "removed scene endpoints, PPTX-driven background synchronization, startup timing, browser fallback and HTTP behavior.",
         "",
         "GitHub Actions separately checks JavaScript syntax, Node geometry/UI and Chromium WebGL.",
         "",

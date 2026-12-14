@@ -26,7 +26,9 @@ python -m pip install -r requirements.txt
 python -m FACI-SVG-Compare
 ```
 
-或进入仓库根目录执行 `python __main__.py`。启动时输出 PPTX 图纸坐标和对象文字，并打开 `/viewer/index.html?rev=...`。
+或进入仓库根目录执行 `python __main__.py`。启动时逐步输出 PPTX 解析、几何校验、背景加载和 HTTP 监听耗时。看到 `HTTP ready` 后可直接访问终端打印的网址。浏览器启动和坐标报告均在后台执行。
+
+图纸同步以 PPTX 的文件变化为准。首次启动和 PPTX 更新校验通过后，后台扫描测点并更新同名 XLSX 备注，页面无需等待扫描结束。编辑 XLSX 不会触发图纸重载，重新右键测点即可读取备注。
 
 ### 数据目录与输入约束
 

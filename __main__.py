@@ -4,6 +4,13 @@ Run from the repository parent: python -m FACI-SVG-Compare
 Requires: pip install -r requirements.txt
 """
 
+from time import perf_counter
+
+if __name__ == "__main__":
+    _entry_time = perf_counter()
+    print("[FACI] Loading PPTX viewer...", flush=True)
+
+import asyncio
 import errno
 from hashlib import sha256
 import os
@@ -86,9 +93,26 @@ def build_workbook_snapshot(workbook, sheets, asset_dir, signature):
                 images[i, j] = extract_embedded_image(workbook, sheets, i, j)
     if workbook is not None and workbook_signature(workbook) != signature:
         raise OSError("Workbook changed while building snapshot")
-    refresh_notes(workbook, asset_dir, sheets)
     return {"workbook": workbook, "sheets": sheets, "manifest": manifest,
             "signature": signature, "images": images}
+
+
+async def sync_pptx_notes(state, asset_dir):
+    """Coalesce rapid PPTX saves. Only the latest validated snapshot is pending."""
+    if state.get("sync_running"):
+        return
+    state["sync_running"] = True
+    try:
+        while True:
+            deck, sheets, signature = state["workbook"], state["sheets"], state["signature"]
+            started = perf_counter()
+            print("[FACI] PPTX notes scan started (background)", flush=True)
+            await asyncio.to_thread(refresh_notes, deck, asset_dir, sheets, signature=signature)
+            print(f"[FACI] PPTX notes scan ended in {(perf_counter()-started)*1000:.0f} ms", flush=True)
+            if signature == state["signature"]:
+                break
+    finally:
+        state["sync_running"] = False
 
 
 def reload_workbook_if_changed(state, asset_dir):
@@ -117,6 +141,8 @@ def reload_workbook_if_changed(state, asset_dir):
     state.update(snapshot)
     state["generation"] = state.get("generation", 0) + int(changed)
     state["content_revision"] = state.get("content_revision", 0) + int(content_changed)
+    if "schedule_sync" in state:
+        state["schedule_sync"]()
     return None
 
 
@@ -151,12 +177,12 @@ class WorkbookStatusHandler(RequestHandler):
 
 
 class EllipseSvgCatalogHandler(RequestHandler):
-    """Read-only SVG index and saved PPTX descriptions for the selected ellipse."""
+    """SVG index and XLSX notes for the selected ellipse."""
 
     def initialize(self, state):
         self.state = state
 
-    def get(self, layer, object_index):
+    async def get(self, layer, object_index):
         self.set_header("Cache-Control", "no-store")
         try:
             # On read failure retain the last validated snapshot.
@@ -168,9 +194,16 @@ class EllipseSvgCatalogHandler(RequestHandler):
                 return
             i, j = int(layer), int(object_index)
             sheets = self.state["sheets"]
-            payload = build_ellipse_svg_catalog(STATIC_DIR / "assets", sheets, i, j)
-            payload["time_descriptions"] = refresh_notes(
-                self.state["workbook"], STATIC_DIR / "assets", sheets, payload)
+            signature = self.state["signature"]
+            payload = await asyncio.to_thread(
+                build_ellipse_svg_catalog, STATIC_DIR / "assets", sheets, i, j)
+            payload["time_descriptions"] = await asyncio.to_thread(
+                refresh_notes, self.state["workbook"], STATIC_DIR / "assets",
+                sheets, payload, signature=signature)
+            if sheets is not self.state["sheets"]:
+                self.set_status(409)
+                self.write({"error": "演示文稿数据已更新，请刷新网页后重试"})
+                return
         except (ValueError, OSError, KeyError, IndexError):
             self.send_error(404)
             return
@@ -246,7 +279,12 @@ def existing_server_is_ours() -> bool:
 
 def open_viewer(url: str) -> None:
     if os.environ.get("NO_BROWSER") != "1":
-        webbrowser.open(url)
+        try:
+            if webbrowser.open(url):
+                return
+        except (OSError, webbrowser.Error) as error:
+            print(f"[FACI] Browser error: {error}", flush=True)
+        print(f"[FACI] Open this URL manually: {url}", flush=True)
 
 
 def console_message(localized: str, fallback: str, stream) -> str:
@@ -269,21 +307,42 @@ def print_spatial_report(workbook, sheets):
     print(rendered, flush=True)
 
 
+async def launch_viewer(url, workbook, sheets):
+    # Neither a slow desktop browser nor a large coordinate dump can hold up HTTP.
+    await asyncio.to_thread(open_viewer, url)
+    await asyncio.to_thread(print_spatial_report, workbook, sheets)
+
+
 def main():
+    started = _entry_time if __name__ == "__main__" else perf_counter()
+    previous = started
+
+    def stage(name):
+        nonlocal previous
+        now = perf_counter()
+        print(f"[FACI] {name} (+{(now-previous)*1000:.0f} ms, total {(now-started)*1000:.0f} ms)",
+              flush=True)
+        previous = now
+
+    stage("Imports ready, selecting PPTX")
     # Exactly one .pptx is allowed in assets/. Compute geometry before opening
     # the browser; malformed/ambiguous input cannot silently choose a workbook.
     try:
         workbook = select_assets_pptx(STATIC_DIR / "assets")
         signature = workbook_signature(workbook)
+        stage("PPTX selected, parsing slides and masters")
         spatial_sheets = parse_pptx(workbook)
+        stage("PPTX parsed, validating geometry")
         validate_two_layer_workbook(spatial_sheets)
         for sheet in spatial_sheets:
             validate_sheet_collisions(sheet, error_type=SpatialPptxError)
+        stage("Geometry validated, loading backgrounds")
         cad_state = build_workbook_snapshot(workbook, spatial_sheets, STATIC_DIR / "assets", signature)
         cad_state["generation"] = 0
     except (SpatialPptxError, OSError, ValueError, KeyError) as error:
         raise SystemExit(f"[PPTX ERROR] {error}") from None
 
+    stage("Backgrounds ready, starting HTTP server")
     # A workbook-specific tab caption, set by the HTML document after it loads
     # the manifest. No other data source is used as an arbitrary HTML title.
     # An explicit revision in the URL defeats old HTML caches on first launch.
@@ -313,7 +372,6 @@ def main():
                 f"Already running. Opening existing viewer: {url}",
                 sys.stdout,
             ), flush=True)
-            print_spatial_report(workbook, spatial_sheets)
             open_viewer(url)
             return
         raise SystemExit(console_message(
@@ -324,11 +382,15 @@ def main():
             "Stop the old Python process with Ctrl+C and restart, or set PORT=8081.",
             sys.stderr,
         )) from None
+    stage("HTTP ready")
     print("Three.js + Tornado viewer:", url, flush=True)
-    print_spatial_report(workbook, spatial_sheets)
-    open_viewer(url)
+    loop = IOLoop.current()
+    loop.spawn_callback(launch_viewer, url, workbook, spatial_sheets)
+    cad_state["schedule_sync"] = lambda: loop.spawn_callback(
+        sync_pptx_notes, cad_state, STATIC_DIR / "assets")
+    cad_state["schedule_sync"]()
     try:
-        IOLoop.current().start()
+        loop.start()
     except KeyboardInterrupt:
         pass
     finally:

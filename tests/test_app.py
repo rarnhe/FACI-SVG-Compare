@@ -469,7 +469,11 @@ class TestHttpIntegration(FixtureApp):
             try:
                 with urlopen(cls.base + "/viewer/index.html", timeout=1) as response:
                     if response.status == 200:
-                        cls.startup_log = cls.process.stdout.readline()
+                        cls.startup_log = ""
+                        for line in cls.process.stdout:
+                            cls.startup_log += line
+                            if "Three.js + Tornado viewer:" in line:
+                                break
                         return
             except (OSError, URLError):
                 time.sleep(0.1)
@@ -506,6 +510,8 @@ class TestHttpIntegration(FixtureApp):
         self.assertIsNone(self.process.poll(), "Existing Tornado server must survive duplicate launch")
 
     def test_module_entry_prints_url(self):
+        self.assertTrue(self.startup_log.startswith("[FACI] Loading PPTX viewer"))
+        self.assertRegex(self.startup_log, r"HTTP ready .*total [0-9]+ ms")
         self.assertIn("Three.js + Tornado viewer:", self.startup_log)
         self.assertIn(f":{self.port}/viewer/index.html?rev={app.BUILD_REVISION}", self.startup_log)
 
