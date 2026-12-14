@@ -222,5 +222,5 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Locally generated scene sidecars (one JSON file per XLSX workbook)
-assets/*.json
+assets/*.pptx
+assets/*.xlsx

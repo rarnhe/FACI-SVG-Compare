@@ -1,14 +1,8 @@
-Place an optional XLSX workbook with exactly 2 sheets here.
-Each sheet must contain exactly 1 embedded picture. Multiple XLSX
-files are an error; temporary Excel ~$ files are ignored.
+在此目录放置唯一一个 PPTX 文件，恰好两页，依次为 Fab 和 Subfab。
+每页须从对应版式或母版继承一张内嵌背景图片。将文本框、矩形、椭圆放在幻灯片上。
 
-The right pane uses exactly these optional SVG filenames:
-- PSD_base.svg
-- 1-3-Octave_base.svg
+在与文本框文字同名的子目录中放置成对 SVG 和可选的原始 CSV。
+参考底图可使用 PSD_base.svg 和 1-3-Octave_base.svg。
 
-For each workbook, named scenes are stored beside it in a JSON file with
-the same base name (for example, luoD.xlsx -> luoD.json). The sidecar is
-created only when the first scene is saved; reading the scene list does
-not create it. These JSON files are local user data and are git-ignored.
-
-Original XLSX is never served by HTTP. No GLB or Service Worker is required.
+首次发现有效图对时自动创建同名 XLSX。A 列为文本框名，B 列为 14 位时间，C 列填写备注。
+旧版 Excel 图纸请先移出此目录，避免与备注表重名。

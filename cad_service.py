@@ -1,6 +1,6 @@
 """Geometry and embedded media for the linked Fab/Subfab CAD viewer.
 
-Media is extracted on request from the workbook,
+Media is extracted on request from the presentation,
 rather than embedding large base64 images into a JSON document.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ def build_cad_manifest(workbook: Path | None, sheets: list[dict],
             images = [item for item in source["objects"] if item["type"] == "image"]
             if len(images) != 1:
                 raise ValueError(
-                    f"Sheet {source['sheet']} needs exactly one image for CAD alignment"
+                    f"Slide {source['sheet']} needs exactly one image for CAD alignment"
                 )
             image_rect = images[0]["bounds_emu"]
             ox, oy = image_rect["x"], image_rect["y"]
@@ -87,7 +87,7 @@ def extract_embedded_image(workbook: Path | None, sheets: list[dict],
         raise ValueError("CAD object does not contain an embedded image")
     part = obj["image_part"]
     content_type = SUPPORTED_IMAGE_TYPES.get(Path(part).suffix.lower())
-    if content_type is None or not part.startswith("xl/media/"):
+    if content_type is None or not part.startswith("ppt/media/"):
         raise ValueError("Unsupported embedded drawing format")
     with ZipFile(workbook) as package:
         info = package.getinfo(part)

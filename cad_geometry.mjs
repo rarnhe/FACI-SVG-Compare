@@ -9,7 +9,7 @@ export function worldRectFromEmu(item,scale=1) {
   const b=item.bounds_emu;
   if(!b || ![b.x,b.y,b.width,b.height,scale,item.rotation_degrees??0].every(Number.isFinite)
     || b.width<=0 || b.height<=0 || scale<=0)
-    throw new Error('Invalid saved XLSX geometry: '+(item.name||item.shape_kind||item.type));
+    throw new Error('Invalid saved PPTX geometry: '+(item.name||item.shape_kind||item.type));
   const unit=scale/9525;
   return {x:b.x*unit,y:-b.y*unit,width:b.width*unit,height:b.height*unit,
     rotation:-(item.rotation_degrees??0)*Math.PI/180};

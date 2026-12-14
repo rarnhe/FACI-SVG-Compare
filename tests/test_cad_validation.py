@@ -7,7 +7,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
 geom=import_module(f"{ROOT.name}.cad_validation")
-spatial=import_module(f"{ROOT.name}.xlsx_spatial")
+spatial=import_module(f"{ROOT.name}.pptx_spatial")
 
 EMU=9525
 
@@ -36,8 +36,8 @@ class TestCadValidation(unittest.TestCase):
     def test_two_overlapping_rectangles_fail_with_sheet_and_names(self):
         a=shape("rectangle",0,0,100,80,"A")
         b=shape("rectangle",90,10,60,50,"B")
-        with self.assertRaisesRegex(spatial.SpatialXlsxError,r"Sheet 'Fab'.*'A'.*'B'"):
-            geom.validate_sheet_collisions(sheet(a,b,title="Fab"),spatial.SpatialXlsxError)
+        with self.assertRaisesRegex(spatial.SpatialPptxError,r"Slide 'Fab'.*'A'.*'B'"):
+            geom.validate_sheet_collisions(sheet(a,b,title="Fab"),spatial.SpatialPptxError)
 
     def test_rotated_rectangles_collision(self):
         a=shape("rectangle",0,0,100,70,"North",rotation=30)

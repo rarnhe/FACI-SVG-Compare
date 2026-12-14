@@ -1,4 +1,4 @@
-// Linked Fab/Subfab Excel CAD viewer. Each picture starts at (0,0) in local XY.
+// Linked Fab/Subfab PowerPoint CAD viewer. Each picture starts at (0,0) in local XY.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, ellipseRadii } from './cad_geometry.mjs';
@@ -61,11 +61,6 @@ const legendMenu = document.getElementById('legend-context-menu');
 const overlaySelections = new Map();
 const overlayLoads = new Set();
 let colorCursor=0;
-let sceneStoreRevision=null;
-let sceneStoreScenes=[];
-let activeSceneId=null;
-let sceneSaveBusy=false;
-let restoringSavedScene=false;
 let displayedSvgWidth = 0;
 let pageZoom=1;
 
@@ -202,7 +197,7 @@ function updateLayerOutlines(layer) {
 function makeThickSegments(positions,outline,layer) {
   const segments=cadOutlineSegments(positions);
   if(!segments.length) return [];
-  // Only the original XLSX RGB (or exact fill RGB for a missing border).
+  // Only the original PPTX RGB (or exact fill RGB for a missing border).
   // No contrast underlay, shading, or alternate color fallback.
   const material=new THREE.MeshBasicMaterial({
     color:parseInt(outline.color.slice(1),16),transparent:true,opacity:1,
@@ -339,7 +334,7 @@ function drawShape(layer,item,rectangles=[]) {
   const colors=item.colors || {};
   const fillColor=colorValue(colors.fill,kind==='textbox'?0xffffff:0x3599c3);
   const outline=cadOutlineSpec(item);
-  if(item.outline_status==='unresolved') console.warn('Unresolved XLSX outline:',layer.sheetName,item.name);
+  if(item.outline_status==='unresolved') console.warn('Unresolved PPTX outline:',layer.sheetName,item.name);
   const opacity=kind==='textbox'
     ? (colors.fill==='无/透明'?0:1)
     : colors.fill==='无/透明' ? 0.13 : 0.68;
@@ -350,7 +345,7 @@ function drawShape(layer,item,rectangles=[]) {
   let clickTarget;
   if(kind==='ellipse') {
     // Scale the unit disk's vertices, not its parent: the outline and
-    // picking mesh share the original local XLSX width/height and rotation.
+    // picking mesh share the original local PPTX width/height and rotation.
     const {rx,ry}=ellipseRadii(w,h);
     const ellipseGeometry=new THREE.CircleGeometry(1,72);
     ellipseGeometry.scale(rx,ry,1);
@@ -408,7 +403,7 @@ function drawShape(layer,item,rectangles=[]) {
       }
     }
   } else {
-    // Textboxes follow XLSX fill/outline colors; unrecognized shapes stay flat.
+    // Textboxes follow PPTX fill/outline colors; unrecognized shapes stay flat.
     clickTarget=new THREE.Mesh(new THREE.PlaneGeometry(w,h),mat);
     clickTarget.position.z=0.5;
     group.add(clickTarget);
@@ -461,7 +456,7 @@ function loadCadTexture(url) {
   if (!url) return Promise.resolve(null);
   return new Promise(resolve=>{
     new THREE.TextureLoader().load(url,texture=>resolve(texture),undefined,error=>{
-      console.error('XLSX embedded picture could not be loaded:',url,error);
+      console.error('PPTX embedded picture could not be loaded:',url,error);
       resolve(null);
     });
   });
@@ -983,7 +978,6 @@ async function switchReferencePair(pair,key,label,csvFiles=[],requestedStyle=nul
         blobUrl:preview.blobUrl};
     }
     overlaySelections.set(key,entry);
-    markSceneSelectionChanged();
     document.getElementById('psd-overlays').append(entry.psd.element);
     document.getElementById('octave-overlays').append(entry.octave.element);
     appendReferenceHistory(key,label,entry);
@@ -1032,7 +1026,6 @@ function removeReferenceOverlay(key) {
   entry.octave.element.remove();
   entry.legend.remove();
   overlaySelections.delete(key);
-  markSceneSelectionChanged();
   refreshAxisChecks();
   releaseColoredPair(entry);
   legendMenu.hidden=true;
@@ -1130,7 +1123,6 @@ function renameLegend(key) {
     const value=input.value.trim();
     if(commit && value && !/[\u0000-\u001f]/.test(value) && value!==entry.label) {
       entry.label=value;
-      markSceneSelectionChanged();
     }
     line.textContent=entry.label;
     clampFloatingLog();
@@ -1274,329 +1266,6 @@ function installFloatingLogDrag() {
   }
 }
 installFloatingLogDrag();
-
-const sceneListTrigger=document.getElementById('scene-list-trigger');
-const sceneSaveTrigger=document.getElementById('scene-save-trigger');
-const sceneTreeWindow=document.getElementById('scene-tree-window');
-const sceneTreeHeader=document.getElementById('scene-tree-header');
-const sceneTreeList=document.getElementById('scene-tree-list');
-const sceneTreeStatus=document.getElementById('scene-tree-status');
-const sceneOperationLabel=document.getElementById('cad-operation-label');
-const sceneSaveBackdrop=document.getElementById('scene-save-backdrop');
-const sceneSaveForm=document.getElementById('scene-save-dialog');
-const sceneNameInput=document.getElementById('scene-name-input');
-const sceneSaveError=document.getElementById('scene-save-error');
-const sceneSaveConfirm=document.getElementById('scene-save-confirm');
-
-function sceneAssetUrl(path) {
-  if(typeof path!=='string' || !path || path.includes('\\') || path.includes('\0'))
-    throw new Error('场景资源路径无效');
-  const parts=path.split('/');
-  if(parts.some(part=>!part || part==='.' || part==='..'))
-    throw new Error('场景资源路径无效');
-  return './assets/'+parts.map(encodeURIComponent).join('/');
-}
-
-async function refreshSceneStore() {
-  const response=await fetch('./scenes.json',{cache:'no-store'});
-  if(!response.ok) throw new Error('场景文件 HTTP '+response.status);
-  const data=await response.json();
-  if(!Array.isArray(data.scenes) || typeof data.revision!=='string')
-    throw new Error('场景文件结构无效');
-  sceneStoreRevision=data.revision;
-  sceneStoreScenes=data.scenes;
-  renderSceneTree();
-  return data;
-}
-
-function markSceneSelectionChanged() {
-  if(restoringSavedScene) return;
-  activeSceneId=null;
-  sceneOperationLabel.textContent='滚轮缩放·右键拖动平移·左键拖动旋转';
-  sceneOperationLabel.title='滚轮缩放·右键拖动平移·左键拖动旋转';
-  renderSceneTree();
-}
-
-function renderSceneTree() {
-  sceneTreeList.replaceChildren();
-  if(!sceneStoreScenes.length) {
-    const empty=document.createElement('div');
-    empty.className='scene-tree-empty';
-    empty.textContent='暂无已保存场景';
-    sceneTreeList.append(empty);
-    return;
-  }
-  for(const scene of sceneStoreScenes) {
-    const button=document.createElement('button');
-    button.type='button';
-    button.className='scene-tree-item';
-    button.setAttribute('role','treeitem');
-    button.setAttribute('aria-selected',String(scene.id===activeSceneId));
-    button.textContent=scene.name;
-    button.addEventListener('click',()=>{void activateSavedScene(scene.id);});
-    sceneTreeList.append(button);
-  }
-}
-
-function clampSceneTreeWindow() {
-  if(sceneTreeWindow.hidden) return;
-  const pane=document.getElementById('cad-pane');
-  sceneTreeWindow.style.left=Math.max(0,Math.min(parseFloat(sceneTreeWindow.style.left)||12,
-    Math.max(0,pane.clientWidth-sceneTreeWindow.offsetWidth)))+'px';
-  sceneTreeWindow.style.top=Math.max(0,Math.min(parseFloat(sceneTreeWindow.style.top)||56,
-    Math.max(0,pane.clientHeight-sceneTreeWindow.offsetHeight)))+'px';
-}
-
-function installSceneTreeDrag() {
-  const pane=document.getElementById('cad-pane');
-  let drag=null;
-  sceneTreeHeader.addEventListener('pointerdown',event=>{
-    if(event.button!==0 || event.target.closest('button')) return;
-    const bounds=pane.getBoundingClientRect(),rect=sceneTreeWindow.getBoundingClientRect();
-    const left=(rect.left-bounds.left)/pageZoom,top=(rect.top-bounds.top)/pageZoom;
-    drag={pointer:event.pointerId,x:event.clientX,y:event.clientY,left,top};
-    sceneTreeHeader.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  });
-  sceneTreeHeader.addEventListener('pointermove',event=>{
-    if(!drag || drag.pointer!==event.pointerId) return;
-    sceneTreeWindow.style.left=Math.max(0,Math.min(drag.left+(event.clientX-drag.x)/pageZoom,
-      pane.clientWidth-sceneTreeWindow.offsetWidth))+'px';
-    sceneTreeWindow.style.top=Math.max(0,Math.min(drag.top+(event.clientY-drag.y)/pageZoom,
-      pane.clientHeight-sceneTreeWindow.offsetHeight))+'px';
-  });
-  for(const name of ['pointerup','pointercancel','lostpointercapture'])
-    sceneTreeHeader.addEventListener(name,()=>{drag=null;});
-}
-installSceneTreeDrag();
-
-async function openSceneTree() {
-  sceneTreeWindow.hidden=false;
-  sceneTreeStatus.textContent='';
-  try {
-    await refreshSceneStore();
-  } catch(error) {
-    sceneTreeStatus.textContent='无法读取场景列表：'+error.message;
-  }
-  clampSceneTreeWindow();
-}
-sceneListTrigger.addEventListener('click',()=>{void openSceneTree();});
-document.getElementById('scene-tree-close').addEventListener('click',()=>{sceneTreeWindow.hidden=true;});
-
-function sceneCoordinateFrame() {
-  const width=Math.max(1,sceneBounds.maxX-sceneBounds.minX);
-  const height=Math.max(1,sceneBounds.maxY-sceneBounds.minY);
-  return {
-    centerX:(sceneBounds.minX+sceneBounds.maxX)/2,
-    centerY:-(sceneBounds.minY+sceneBounds.maxY)/2,
-    span:Math.max(width,height,1),
-  };
-}
-
-// Save the shared camera in picture-bounds-relative coordinates. This
-// preserves pan, orbit rotation and zoom when the browser pane or display
-// dimensions change; raw screen pixels and viewport dimensions are not stored.
-function captureSceneView() {
-  const layer=layers[0],frame=sceneCoordinateFrame();
-  const target=layer.controls.target,position=layer.camera.position;
-  const scale=frame.span;
-  return {
-    space:'picture-bounds-normalized-v1',
-    target:[(target.x-frame.centerX)/scale,(target.y-frame.centerY)/scale,target.z/scale],
-    offset:[(position.x-target.x)/scale,(position.y-target.y)/scale,(position.z-target.z)/scale],
-    quaternion:layer.camera.quaternion.toArray(),
-    up:layer.camera.up.toArray(),
-    zoom:userCadZoom,
-  };
-}
-
-function restoreSceneView(view) {
-  const frame=sceneCoordinateFrame(),scale=frame.span;
-  const target=new THREE.Vector3(
-    frame.centerX+view.target[0]*scale,
-    frame.centerY+view.target[1]*scale,
-    view.target[2]*scale,
-  );
-  const offset=new THREE.Vector3(...view.offset).multiplyScalar(scale);
-  const position=target.clone().add(offset);
-  userCadZoom=Math.max(MIN_USER_ZOOM,Math.min(MAX_USER_ZOOM,Number(view.zoom)||1));
-  syncing=true;
-  try {
-    for(const layer of layers) {
-      layer.controls.target.copy(target);
-      layer.camera.position.copy(position);
-      layer.camera.up.fromArray(view.up);
-      layer.camera.quaternion.fromArray(view.quaternion);
-      layer.controls.minZoom=baseFitScale*MIN_USER_ZOOM;
-      layer.controls.maxZoom=baseFitScale*MAX_USER_ZOOM;
-      layer.camera.zoom=baseFitScale*userCadZoom;
-      layer.camera.updateProjectionMatrix();
-      layer.controls.update();
-    }
-  } finally {syncing=false;}
-  scheduleCadResize();
-}
-
-function captureSceneOverlays() {
-  return [...overlaySelections.entries()].map(([key,entry])=>{
-    if(entry.saving) throw new Error('请等待 SVG 样式调整完成后再保存场景');
-    return {
-      key,
-      label:entry.label,
-      style:{...entry.style},
-    };
-  });
-}
-
-async function prepareSceneOverlays(scene) {
-  const prepared=[];
-  try {
-    for(const saved of scene.overlays||[]) {
-      if(!saved.label||!saved.files?.psd||!saved.files?.octave)
-        throw new Error('无法根据当前 XLSX 和 assets 重新检索场景对应的图例及 SVG 文件');
-      const pair={
-        psd:sceneAssetUrl(saved.files.psd),
-        octave:sceneAssetUrl(saved.files.octave),
-      };
-      const style=mergeSvgStyle(saved.style);
-      const previews=await makeColoredPair(pair,style);
-      const csvFiles=(saved.downloadFiles||[]).map(file=>({
-        name:file.name,url:file.url,
-      }));
-      prepared.push({saved,pair,style,previews,csvFiles});
-    }
-    return prepared;
-  } catch(error) {
-    for(const item of prepared) releaseColoredPair(item.previews);
-    throw error;
-  }
-}
-
-async function restoreSceneOverlays(scene) {
-  // Fetch and color every saved pair before replacing the current scene.
-  // A missing file or malformed SVG therefore leaves the current view intact.
-  const prepared=await prepareSceneOverlays(scene);
-  restoringSavedScene=true;
-  try {
-    for(const key of [...overlaySelections.keys()]) removeReferenceOverlay(key);
-    colorCursor=0;
-    for(const item of prepared) {
-      const {saved,pair,style,previews,csvFiles}=item;
-      const entry={
-        sourcePair:pair,color:style.color??'#FFFFFF',style,saving:false,
-        csvFiles,downloading:false,
-      };
-      for(const key of ['psd','octave']) {
-        const preview=previews[key],element=document.createElement('img');
-        element.alt='';
-        element.decoding='async';
-        element.className='reference-overlay-image';
-        element.style.background='transparent';
-        element.src=preview.url;
-        entry[key]={element,ratio:preview.height/preview.width,blobUrl:preview.blobUrl};
-      }
-      overlaySelections.set(saved.key,entry);
-      document.getElementById('psd-overlays').append(entry.psd.element);
-      document.getElementById('octave-overlays').append(entry.octave.element);
-      appendReferenceHistory(saved.key,saved.label,entry);
-      colorCursor++;
-    }
-    refreshAxisChecks();
-    fitSvgHeightToPane();
-  } finally {
-    restoringSavedScene=false;
-  }
-}
-
-async function activateSavedScene(id) {
-  const scene=sceneStoreScenes.find(item=>item.id===id);
-  if(!scene) return;
-  sceneTreeStatus.textContent='';
-  sceneListTrigger.disabled=true;
-  try {
-    await restoreSceneOverlays(scene);
-    restoreSceneView(scene.view);
-    activeSceneId=scene.id;
-    sceneOperationLabel.textContent=scene.name;
-    sceneOperationLabel.title=scene.name;
-    renderSceneTree();
-    sceneTreeWindow.hidden=true;
-  } catch(error) {
-    sceneTreeStatus.textContent='场景载入失败：'+error.message;
-  } finally {
-    sceneListTrigger.disabled=false;
-  }
-}
-
-function openSceneSaveDialog() {
-  sceneSaveError.textContent='';
-  sceneNameInput.value='';
-  sceneSaveBackdrop.hidden=false;
-  sceneNameInput.focus();
-}
-function closeSceneSaveDialog() {
-  if(sceneSaveBusy) return;
-  sceneSaveBackdrop.hidden=true;
-  sceneSaveError.textContent='';
-}
-sceneSaveTrigger.addEventListener('click',openSceneSaveDialog);
-document.getElementById('scene-save-cancel').addEventListener('click',closeSceneSaveDialog);
-sceneSaveBackdrop.addEventListener('pointerdown',event=>{
-  if(event.target===sceneSaveBackdrop) closeSceneSaveDialog();
-});
-document.addEventListener('keydown',event=>{
-  if(event.key==='Escape' && !sceneSaveBackdrop.hidden) closeSceneSaveDialog();
-});
-
-async function persistCurrentScene() {
-  const name=sceneNameInput.value.trim();
-  if(!name) {
-    sceneSaveError.textContent='请输入场景名称';
-    sceneNameInput.focus();
-    return;
-  }
-  if(sceneSaveBusy) return;
-  sceneSaveBusy=true;
-  sceneSaveConfirm.disabled=true;
-  try {
-    if(!sceneStoreRevision) await refreshSceneStore();
-    const scene={
-      name,
-      view:captureSceneView(),
-      overlays:captureSceneOverlays(),
-    };
-    const response=await fetch('./scenes.json',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      cache:'no-store',
-      body:JSON.stringify({revision:sceneStoreRevision,scene}),
-    });
-    const result=await response.json().catch(()=>({}));
-    if(!response.ok) {
-      if(response.status===409) await refreshSceneStore();
-      throw new Error(result.error||'保存场景失败，HTTP '+response.status);
-    }
-    sceneStoreRevision=result.revision;
-    sceneStoreScenes=result.scenes;
-    const saved=sceneStoreScenes.find(item=>
-      item.name.trim().toLowerCase()===name.toLowerCase());
-    activeSceneId=saved?.id??null;
-    sceneOperationLabel.textContent=saved?.name??name;
-    sceneOperationLabel.title=saved?.name??name;
-    renderSceneTree();
-    sceneSaveBackdrop.hidden=true;
-    sceneSaveError.textContent='';
-  } catch(error) {
-    sceneSaveError.textContent=error.message;
-  } finally {
-    sceneSaveBusy=false;
-    sceneSaveConfirm.disabled=false;
-  }
-}
-sceneSaveForm.addEventListener('submit',event=>{
-  event.preventDefault();
-  void persistCurrentScene();
-});
 
 function installSplitter(id,direction,callback) {
   const bar=document.getElementById(id);
@@ -1783,7 +1452,7 @@ async function applyWorkbookUpdate(data) {
 
   workbookGeneration=data.generation??workbookGeneration;
   workbookName=data.workbook||workbookName;
-  document.title=workbookName.replace(/\\.xlsx$/i,'')||'Fab / Subfab CAD';
+  document.title=workbookName.replace(/\.pptx$/i,'')||'Fab / Subfab CAD';
   showWorkbookWarning(data.reload_warning);
   for(const key of ['psd','octave']) {
     const info=data.reference_svgs?.[key];
@@ -1817,7 +1486,7 @@ function watchWorkbook(initialRevision) {
         }
       }
     } catch(error) {
-      if(!stopped) showWorkbookWarning('暂时无法检查 XLSX 更新，将自动重试');
+      if(!stopped) showWorkbookWarning('暂时无法检查 PPTX 更新，将自动重试');
     } finally {
       if(!stopped) timer=setTimeout(poll,WORKBOOK_POLL_MS);
     }
@@ -1832,9 +1501,9 @@ async function initialize() {
     workbookGeneration=data.generation??0;
     showWorkbookWarning(data.reload_warning);
     workbookName=data.workbook || '';
-    document.title=workbookName.replace(/\.xlsx$/i,'') || 'Fab / Subfab CAD';
+    document.title=workbookName.replace(/\.pptx$/i,'') || 'Fab / Subfab CAD';
 
-    // XLSX image anchors supply the origin, size and displayed aspect.
+    // PPTX image anchors supply the origin, size and displayed aspect.
     // Decoded pixels are texture data only; never use them to rescale geometry.
     const layerImages=data.layers.map(src=>
       src?.objects?.find(item=>item.type==='image') || null);
@@ -1867,10 +1536,6 @@ async function initialize() {
     initialFit();
     referenceImage('psd',data.reference_svgs?.psd);
     referenceImage('octave',data.reference_svgs?.octave);
-    // The scene store is independent of the XLSX manifest and survives reloads.
-    void refreshSceneStore().catch(error=>{
-      sceneTreeStatus.textContent='无法读取场景文件：'+error.message;
-    });
     // Synthetic/static manifests without a status endpoint keep working.
     if(Number.isInteger(data.content_revision)) watchWorkbook(data.content_revision);
   } catch(error) {

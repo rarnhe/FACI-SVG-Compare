@@ -1,14 +1,13 @@
 """Resolve right-click ellipse menus to SVG pairs inside its enclosing textbox folder.
 
 The client supplies only validated sheet/shape indices; it cannot choose an
-arbitrary filesystem path. The folder name comes from XLSX DrawingML textbox
+arbitrary filesystem path. The folder name comes from PPTX DrawingML textbox
 text, and all SVG filenames are enumerated at request time.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from datetime import datetime
-import json
 import re
 from urllib.parse import quote
 
@@ -113,40 +112,8 @@ def name_matches(candidate: str, identifier: str) -> bool:
     return match is not None
 
 
-def svg_selection_key(catalog: dict, date: str, axis: str) -> str:
-    """Stable test-data identity; match is always present, including textbox searches."""
-    folder = str(catalog.get("folder") or "").strip()
-    match = str(catalog.get("search_identifier") or
-                catalog.get("identifier") or folder).strip()
-    value = {
-        "folder": folder,
-        "match": match,
-        "timestamp": str(date),
-        "axis": str(axis).upper(),
-    }
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def svg_legend_name(catalog: dict, date: str, axis: str) -> str:
-    """Rebuild the visible legend from the live CAD catalog, never the sidecar."""
-    parts = [
-        str(catalog.get("folder") or "").strip(),
-        str(catalog.get("sheet") or "").strip(),
-    ]
-    if catalog.get("target_kind") == "rectangle":
-        identifier = str(catalog.get("identifier") or "").strip()
-        if identifier:
-            parts.append(identifier)
-    date = str(date)
-    timestamp = (f"{date[:4]}/{date[4:6]}/{date[6:8]}_"
-                 f"{date[8:10]}:{date[10:12]}:{date[12:14]}"
-                 if re.fullmatch(r"\d{14}", date) else date)
-    parts.extend(("+" + str(axis).upper(), timestamp))
-    return "_".join(parts)
-
-
 def build_ellipse_svg_catalog(asset_dir: Path, sheets: list[dict],
-                              layer_index: int, object_index: int) -> dict:
+                              layer_index: int, object_index: int, cache=None) -> dict:
     """Return dated menu and optional paired PSD/octave links for one ellipse."""
     if layer_index not in (0, 1) or layer_index >= len(sheets):
         raise ValueError("Unknown CAD layer")
@@ -184,6 +151,9 @@ def build_ellipse_svg_catalog(asset_dir: Path, sheets: list[dict],
     if root is None or not search_identifier:
         return result
 
+    lookup = (root, search_identifier)
+    if cache is not None and lookup in cache:
+        return result | cache[lookup]
     entries = sorted(
         (p for p in root.iterdir() if p.is_file() and not p.is_symlink()
          and p.suffix.lower() == ".svg"),
@@ -230,4 +200,6 @@ def build_ellipse_svg_catalog(asset_dir: Path, sheets: list[dict],
                    for p in select_csv_files(ranked, axis)]
             for axis in axes
         }
+    if cache is not None:
+        cache[lookup] = {k: result[k] for k in ("dates", "pairs", "csv_files")}
     return result

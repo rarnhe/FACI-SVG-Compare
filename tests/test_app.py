@@ -131,7 +131,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("layer.clickable.push(clickTarget)",viewer)
         self.assertIn("raycaster.intersectObjects(targets,false)",viewer)
         self.assertIn("selectOnButton(mesh.userData.cadObject,button)",viewer)
-        parser=(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8")
+        parser=(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8")
         self.assertNotIn("drawTopLeftText(",viewer)
         self.assertIn("new THREE.CanvasTexture(canvas)",viewer)
         self.assertIn("context.fillText(part.text,part.x,part.y)",viewer)
@@ -164,7 +164,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("A textbox always has gray background",viewer)
         self.assertIn("border-radius:8px",html)
 
-    def test_xlsx_alt_svg_catalog_and_picture_aspect_pipeline_are_wired(self):
+    def test_pptx_svg_catalog_and_picture_aspect_pipeline_are_wired(self):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         service=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         self.assertIn("pictureLayerScales(bounds)",viewer)
@@ -190,7 +190,7 @@ class TestStaticFrontend(unittest.TestCase):
         server=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         service=(STATIC_DIR/"cad_service.py").read_text(encoding="utf-8")
         ui=(STATIC_DIR/"cad_ui.mjs").read_text(encoding="utf-8")
-        self.assertIn("document.title=workbookName.replace(/\\.xlsx$/i,'')",viewer)
+        self.assertIn("document.title=workbookName.replace(/\\.pptx$/i,'')",viewer)
         self.assertIn("loadCadTexture(item?.image_url)",viewer)
         self.assertNotIn("imageAspectRatio",viewer)
         self.assertIn("const transforms=pictureLayerScales(bounds)",viewer)
@@ -221,44 +221,11 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("font-size:14px",html)
         self.assertIn("border:1px solid #bfc8cf;background:#fff",html)
 
-    def test_named_scene_controls_and_normalized_camera_persistence_are_wired(self):
-        html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
-        viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
-        server=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
-        store=(STATIC_DIR/"scene_store.py").read_text(encoding="utf-8")
-        for item in ('id="scene-list-trigger"', 'id="scene-save-trigger"',
-                     'id="scene-tree-window"', 'role="tree"',
-                     'id="scene-save-backdrop"', 'placeholder="设置待保存场景名"',
-                     '#cad-toolbar', '.scene-trigger', '#scene-tree-window',
-                     '>★</button>', '>☆</button>', '滚轮缩放·右键拖动平移·左键拖动旋转',
-                     'width:max-content', 'flex:0 1 auto'):
-            self.assertIn(item,html)
-        self.assertNotIn('<span>场景</span>',html)
-        self.assertNotIn('保存当前场景',html)
-        self.assertNotIn('id="scene-save-title"',html)
-        for item in ("captureSceneView()", "restoreSceneView(view)",
-                     "captureSceneOverlays()", "restoreSceneOverlays(scene)",
-                     "picture-bounds-normalized-v1", "style:{...entry.style}",
-                     "sceneOperationLabel.textContent=saved?.name??name", "method:'POST'",
-                     "markSceneSelectionChanged()"):
-            self.assertIn(item,viewer)
-        self.assertIn("class SceneStoreHandler",server)
-        self.assertIn('resolved.with_suffix(".json")',server)
-        self.assertNotIn("SCENES_PATH",server)
-        self.assertIn("os.replace(temporary, path)",store)
-        self.assertNotIn("VERSION =",store)
-        self.assertNotIn('"csvFiles":',store)
-        self.assertNotIn('"workbook": workbook',store)
-        self.assertIn('"updated_at": now',store)
-        self.assertIn("_selection_key(overlay.get(\"key\"))",store)
-        self.assertIn("svg_selection_key(catalog, date, axis)",server)
-        self.assertIn("svg_legend_name(catalog, date, axis)",server)
-        self.assertIn("self._catalog_index()",server)
-        self.assertNotIn("allow_legacy",store)
-        self.assertIn('normalized["label"] = label.strip()',store)
-        self.assertNotIn("sceneAssetPath(",viewer)
-        self.assertEqual(list((STATIC_DIR/"assets").glob("*.json")),[])
-
+    def test_scene_controls_removed(self):
+        for name in ("index.html","cad_viewer.js","__main__.py"):
+            source=(STATIC_DIR/name).read_text(encoding="utf-8")
+            for token in ("scene-save", "scene-list", "scene_store", "★", "☆"):
+                self.assertNotIn(token,source)
 
     def test_svg_transparent_overlay_legend_dedup_and_pair_close(self):
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
@@ -304,11 +271,9 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("svg_styling.py",server)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("persistSvgStyle",viewer)
-        self.assertIn("method:'POST'",viewer)
-        self.assertIn("fetch('./scenes.json'",viewer)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("write_ellipse_dates",server)
-        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8"))
+        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
         self.assertIn("EllipseSvgCatalogHandler",server)
 
@@ -395,11 +360,11 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("new THREE.EdgesGeometry(cube)", viewer)
 
     def test_drawingml_text_position_color_font_and_cuboid_edge_color_are_wired(self):
-        parser=(STATIC_DIR/"xlsx_spatial.py").read_text(encoding="utf-8")
+        parser=(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8")
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         ui=(STATIC_DIR/"cad_ui.mjs").read_text(encoding="utf-8")
         for expected in (
-            "def theme_text_fonts(z: ZipFile)",
+            "def theme_text_fonts(z: ZipFile, theme: str)",
             "def textbox_text_layout(node: ET.Element",
             "def text_property_style(node: ET.Element",
             'obj["text_layout"] = textbox_text_layout(',
@@ -464,9 +429,27 @@ class TestStaticFrontend(unittest.TestCase):
 
 
 
-class TestHttpIntegration(unittest.TestCase):
+
+class FixtureApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import shutil
+        tmp=TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.cwd=Path(tmp.name)
+        target=cls.cwd/ROOT.name
+        (target/"assets").mkdir(parents=True)
+        for pattern in ("*.py","*.js","*.mjs","*.html","assets/README.md"):
+            for source in ROOT.glob(pattern):
+                shutil.copyfile(source,target/source.relative_to(ROOT))
+        import_module(f"{ROOT.name}.tests.pptx_fixture").fixture(target/"assets"/"private.pptx")
+        (target/"assets"/"private.xlsx").write_bytes(b"private")
+
+
+class TestHttpIntegration(FixtureApp):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
         # Choose a free local port; process serves a real Tornado app.
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -474,7 +457,7 @@ class TestHttpIntegration(unittest.TestCase):
         env = dict(os.environ, PORT=str(cls.port), NO_BROWSER="1")
         cls.process = subprocess.Popen(
             [sys.executable, "-u", "-m", ROOT.name],
-            cwd=ROOT.parent, env=env,
+            cwd=cls.cwd, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         cls.base = f"http://127.0.0.1:{cls.port}"
@@ -513,7 +496,7 @@ class TestHttpIntegration(unittest.TestCase):
     def test_second_launch_reuses_running_instance(self):
         duplicate = subprocess.run(
             [sys.executable, "-u", "-m", ROOT.name],
-            cwd=ROOT.parent,
+            cwd=self.cwd,
             env=dict(os.environ, PORT=str(self.port), NO_BROWSER="1"),
             capture_output=True, text=True, timeout=15,
         )
@@ -542,13 +525,10 @@ class TestHttpIntegration(unittest.TestCase):
             self.assertEqual(response.read().decode("utf-8"), app.APP_ID)
 
 
-    def test_scene_store_requires_a_loaded_workbook(self):
+    def test_scene_route_removed(self):
         with self.assertRaises(HTTPError) as caught:
             urlopen(self.base+"/viewer/scenes.json",timeout=5)
-        self.assertEqual(caught.exception.code,409)
-        payload=json.load(caught.exception)
-        self.assertIn("没有已载入的 XLSX",payload["error"])
-
+        self.assertEqual(caught.exception.code,404)
 
     def test_viewer_is_served(self):
         with urlopen(self.base + "/viewer/index.html", timeout=5) as response:
@@ -606,9 +586,10 @@ class TestHttpIntegration(unittest.TestCase):
         with urlopen(self.base + "/viewer/cad_viewer.js", timeout=5) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("OrbitControls", response.read().decode("utf-8"))
-        with self.assertRaises(HTTPError) as failure:
-            urlopen(self.base + "/viewer/assets/private.xlsx", timeout=5)
-        self.assertEqual(failure.exception.code, 404)
+        for filename in ("private.pptx","private.xlsx","private%2Exlsx"):
+            with self.assertRaises(HTTPError) as failure:
+                urlopen(self.base + "/viewer/assets/"+filename, timeout=5)
+            self.assertEqual(failure.exception.code, 404)
 
     def test_invalid_ellipse_catalog_route_returns_404(self):
         with self.assertRaises(HTTPError) as error:
@@ -649,7 +630,7 @@ class TestHttpIntegration(unittest.TestCase):
 
 
 
-class TestPortConflict(unittest.TestCase):
+class TestPortConflict(FixtureApp):
     def test_cp1252_console_encoding_falls_back_to_english(self):
         class Cp1252Stream:
             encoding = "cp1252"
@@ -665,7 +646,7 @@ class TestPortConflict(unittest.TestCase):
 
     def run_with_busy_port(self, port):
         return subprocess.run(
-            [sys.executable, "-u", "-m", ROOT.name], cwd=ROOT.parent,
+            [sys.executable, "-u", "-m", ROOT.name], cwd=self.cwd,
             env=dict(os.environ, PORT=str(port), NO_BROWSER="1"),
             capture_output=True, text=True, timeout=15,
         )

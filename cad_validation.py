@@ -1,4 +1,4 @@
-"""Validate 2D Excel CAD geometry before starting Tornado.
+"""Validate 2D PowerPoint CAD geometry before starting Tornado.
 
 Units are 96-DPI reference pixels; rectangles may carry DrawingML rotation.
 Ellipses retain the saved width, height and rotation of their anchor box.
@@ -107,7 +107,7 @@ def validate_sheet_collisions(sheet: dict, error_type=ValueError) -> None:
         for b in rectangles[i + 1:]:
             if rectangles_overlap(a, b):
                 raise error_type(
-                    f"Sheet '{sheet['sheet']}': overlapping rectangles "
+                    f"Slide '{sheet['sheet']}': overlapping rectangles "
                     f"'{a.label}' and '{b.label}' (positive XY overlap)"
                 )
     for circle in shapes:
@@ -117,7 +117,7 @@ def validate_sheet_collisions(sheet: dict, error_type=ValueError) -> None:
                    for obj in intersecting_rectangles(shapes, circle)]
         if len(matches) >= 2:
             raise error_type(
-                f"Sheet '{sheet['sheet']}': ellipse "
+                f"Slide '{sheet['sheet']}': ellipse "
                 f"'{circle.get('text') or circle.get('name') or '椭圆'}' "
                 f"intersects {len(matches)} rectangles ({', '.join(matches)})"
             )
