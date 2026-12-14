@@ -49,8 +49,39 @@ jobs:
           CAD_BROWSER_DEPS: ${{ runner.temp }}/cad-browser
         run: |
           set -e
-          npm install --no-save --no-package-lock --prefix "$CAD_BROWSER_DEPS" three@0.160.0 playwright@1.51.1
+          npm install --no-save --no-package-lock --ignore-scripts --prefix "$CAD_BROWSER_DEPS" three@0.160.0 playwright@1.51.1 esbuild@0.25.12
+          node scripts/build-standalone.mjs "$CAD_BROWSER_DEPS/node_modules"
+          node tests/check_standalone.mjs
           node --test tests/test_cad_browser.mjs
+      - name: Check two-file distribution
+        if: runner.os == 'Linux'
+        run: python tests/check_distribution.py
+      - name: Prepare embedded Python 3.14.6 for the Windows build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $embed = '..\python-3.14.6-embed-amd64'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.14.6-embed-amd64.zip'
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.14.6/python-3.14.6-embed-amd64.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'df901e84a896ff1ee720ad03377e0c8d8c2244fda79808aeeaff6316df1cb75c') {
+            throw 'Unexpected Python archive SHA256'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $embed
+          Add-Content "$embed\python314._pth" 'Lib\site-packages' -Encoding ascii
+          python -m pip install --target "$embed\Lib\site-packages" -r requirements-build.txt
+      - name: Build and test Windows single-file viewer
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call scripts\build-exe.bat || exit /b 1
+          python tests\check_distribution.py dist\FACI-SVG-Compare.exe || exit /b 1
+      - name: Upload tested Windows viewer
+        if: runner.os == 'Windows' && steps.browser.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: FACI-SVG-Compare-Windows-x64
+          path: dist/FACI-SVG-Compare.exe
+          if-no-files-found: error
       - name: Execute tests and generate report
         id: tests
         if: always()
@@ -63,7 +94,7 @@ jobs:
           if [[ ! -f test_report.md ]]; then
             printf '# Test Report\n\n- Result: **FAIL**\n- Reason: test runner or environment failed before generating the report.\n' > test_report.md
           fi
-          if [[ '${{ steps.install.outcome }}' != 'success' ]] || [[ '${{ steps.javascript.outcome }}' != 'success' ]] || [[ '${{ steps.geometry.outcome }}' != 'success' ]] || [[ '${{ steps.browser.outcome }}' != 'success' ]]; then
+          if [[ '${{ job.status }}' == 'failure' ]] || [[ '${{ steps.install.outcome }}' != 'success' ]] || [[ '${{ steps.javascript.outcome }}' != 'success' ]] || [[ '${{ steps.geometry.outcome }}' != 'success' ]] || [[ '${{ steps.browser.outcome }}' != 'success' ]]; then
             sed -i 's/Result: \*\*PASS\*\*/Result: **FAIL** (dependency, JS syntax, or geometry or browser validation failed)/' test_report.md
           fi
       - name: Upload test report

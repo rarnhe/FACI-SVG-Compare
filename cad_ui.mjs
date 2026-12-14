@@ -12,7 +12,7 @@ export const CUBOID_SELECTED_OPACITY = 1.00;
 
 
 /**
- * Stable visual stacking order, independent of XLSX object enumeration or
+ * Stable visual stacking order, independent of PPTX object enumeration or
  * the observer's camera angle. The workbook background renders first,
  * textboxes next, rectangles above, and ellipses last.
  */
@@ -182,7 +182,7 @@ export function textboxFont(run) {
     px+'px "'+(family||'Calibri')+'", "'+(east||'Microsoft YaHei')+'", sans-serif';
 }
 
-/** Calculate DrawingML run positions in original XLSX reference pixels.
+/** Calculate DrawingML run positions in original PPTX reference pixels.
     measure(text,run) returns width, ascent and descent (alphabetic baseline).
     A line uses the largest ascent and descent across its font runs. */
 export function layoutTextboxText(layout,width,height,measure) {
@@ -272,7 +272,7 @@ export function textboxTextureResolution(width,height,demand,maxTextureSize=4096
 }
 
 /**
- * XLSX anchors are the sole geometric reference. A sheet's image and
+ * PPTX anchors are the sole geometric reference. A sheet's image and
  * shapes share a single uniform scale, regardless of raster pixel aspect.
  * Retain the common displayed image width and synchronized cameras.
  */
@@ -605,6 +605,38 @@ export function scaleOctavePoints(xml,points,factor) {
     marker.setAttribute('markerHeight',String(h*factor));
   }
 }
+// Resolve data paint from the untouched sources, independent of overlay styles.
+function originalCurveColor(markup,octave) {
+  const xml=new DOMParser().parseFromString(markup,'image/svg+xml');
+  if(xml.documentElement?.localName!=='svg') return null;
+  let nodes=svgCurveNodes(xml);
+  if(octave && !nodes.length) nodes=octaveLineNodes(xml);
+  const points=octave && !nodes.length;
+  if(points) nodes=octavePointNodes(xml);
+  const stroke=paintRules(xml),fill=paintRules(xml,'fill');
+  const context=document.createElement('canvas').getContext('2d');
+  let color=null;
+  for(const node of nodes) {
+    let value=points?resolvedPaint(node,fill,'fill'):null;
+    if(!recolorablePaint(value)) value=resolvedPaint(node,stroke);
+    if(!recolorablePaint(value)||/currentcolor|var\(/i.test(value)||!context) return null;
+    // Canvas normalizes named colors, #rgb and rgb() to a common representation.
+    context.fillStyle='#000000';
+    context.fillStyle=value;
+    const normalized=context.fillStyle;
+    context.fillStyle='#ffffff';
+    context.fillStyle=value;
+    if(normalized!==context.fillStyle || (color && color!==normalized)) return null;
+    color=normalized;
+  }
+  return color;
+}
+
+export function originalLegendColor(psd,octave) {
+  const color=originalCurveColor(psd,false);
+  return color && color===originalCurveColor(octave,true)?color:'#FFFFFF';
+}
+
 export function restyleSvgMarkup(source,requested,kind='psd') {
   const style=mergeSvgStyle(requested);
   const xml=new DOMParser().parseFromString(source,'image/svg+xml');
@@ -643,7 +675,7 @@ export function restyleSvgMarkup(source,requested,kind='psd') {
 }
 
 
-// XLSX is the sole source of outline colors. An explicitly absent
+// PPTX is the sole source of outline colors. An explicitly absent
 // equipment/sensor border uses its exact fill RGB; an unresolved border
 // must not silently become a different color. Textboxes keep no border.
 export function cadOutlineSpec(item) {
@@ -676,7 +708,7 @@ export function cadOutlineSegments(positions) {
 }
 
 
-// Excel may omit alt text, or encode an empty description/title. Only
+// PowerPoint may omit alt text, or encode an empty description/title. Only
 // those rectangles take the shared planar sensor-outline route.
 export function rectangleHasAltText(altText) {
   const clean=value=>String(value??'').replaceAll('_x000D_','').trim();

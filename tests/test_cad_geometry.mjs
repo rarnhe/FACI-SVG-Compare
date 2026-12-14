@@ -97,7 +97,7 @@ test('all drawing kinds use the same exact EMU transform, including tiny dimensi
     assert.equal(r.rotation,-32*Math.PI/180);
     assert.deepEqual(ellipseRadii(r.width,r.height),{rx:r.width/2,ry:r.height/2});
   }
-  assert.throws(()=>worldRectFromEmu({bounds_emu:{...bounds_emu,width:0}}),/Invalid saved XLSX geometry/);
+  assert.throws(()=>worldRectFromEmu({bounds_emu:{...bounds_emu,width:0}}),/Invalid saved PPTX geometry/);
 });
 
 test('saved ellipse extents, rotation, corner separation and scale invariance',()=>{

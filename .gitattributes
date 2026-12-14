@@ -1,0 +1,2 @@
+# Keep the checked-in ANSI/CRLF bytes intact in archives and all checkouts.
+scripts/build-exe.bat -text whitespace=cr-at-eol
