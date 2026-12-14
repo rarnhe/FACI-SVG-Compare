@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
-spatial = import_module(f"{ROOT.name}.pptx_spatial")
+spatial = import_module(f"{ROOT.name}.__main__")
 helpers = import_module(f"{ROOT.name}.tests.pptx_fixture")
 fixture, shape, picture = helpers.fixture, helpers.shape, helpers.picture
 A, P = helpers.A, helpers.P

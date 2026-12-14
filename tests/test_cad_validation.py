@@ -6,8 +6,8 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
-geom=import_module(f"{ROOT.name}.cad_validation")
-spatial=import_module(f"{ROOT.name}.pptx_spatial")
+geom=import_module(f"{ROOT.name}.__main__")
+spatial=import_module(f"{ROOT.name}.__main__")
 
 EMU=9525
 

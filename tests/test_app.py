@@ -27,7 +27,7 @@ STATIC_DIR = app.STATIC_DIR
 
 class TestPackageLayout(unittest.TestCase):
     def test_root_is_importable_package_with_main_entry(self):
-        self.assertTrue((ROOT / "__init__.py").is_file())
+        self.assertEqual(list(ROOT.glob("*.py")), [ROOT / "__main__.py"])
         self.assertTrue((ROOT / "__main__.py").is_file())
         self.assertFalse((ROOT / "main.py").exists())
         self.assertEqual(STATIC_DIR, ROOT)
@@ -131,7 +131,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("layer.clickable.push(clickTarget)",viewer)
         self.assertIn("raycaster.intersectObjects(targets,false)",viewer)
         self.assertIn("selectOnButton(mesh.userData.cadObject,button)",viewer)
-        parser=(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8")
+        parser=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         self.assertNotIn("drawTopLeftText(",viewer)
         self.assertIn("new THREE.CanvasTexture(canvas)",viewer)
         self.assertIn("context.fillText(part.text,part.x,part.y)",viewer)
@@ -178,7 +178,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("svgHistory.append(line)",viewer)
         self.assertIn("EllipseSvgCatalogHandler",service)
         self.assertIn("cad-svg-catalog",service)
-        self.assertIn("cad_svg_catalog.py",service)
+        self.assertIn("def build_ellipse_svg_catalog(",service)
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
         self.assertIn('id="reference-log"',html)
         self.assertIn("border-radius:0",html)
@@ -188,7 +188,7 @@ class TestStaticFrontend(unittest.TestCase):
     def test_workbook_title_and_embedded_png_backdrop_are_wired(self):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         server=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
-        service=(STATIC_DIR/"cad_service.py").read_text(encoding="utf-8")
+        service=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         ui=(STATIC_DIR/"cad_ui.mjs").read_text(encoding="utf-8")
         self.assertIn("document.title=workbookName.replace(/\\.pptx$/i,'')",viewer)
         self.assertIn("loadCadTexture(item?.image_url)",viewer)
@@ -273,7 +273,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertNotIn("persistSvgStyle",viewer)
         self.assertNotIn("cad-svg-style",server+viewer)
         self.assertNotIn("write_ellipse_dates",server)
-        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8"))
+        self.assertNotIn("write_ellipse_dates",(STATIC_DIR/"__main__.py").read_text(encoding="utf-8"))
         self.assertFalse((STATIC_DIR/"svg_styling.py").exists())
         self.assertIn("EllipseSvgCatalogHandler",server)
 
@@ -308,7 +308,7 @@ class TestStaticFrontend(unittest.TestCase):
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         ui=(STATIC_DIR/"cad_ui.mjs").read_text(encoding="utf-8")
         html=(STATIC_DIR/"index.html").read_text(encoding="utf-8")
-        catalog=(STATIC_DIR/"cad_svg_catalog.py").read_text(encoding="utf-8")
+        catalog=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         self.assertIn("name_matches(p.name, search_identifier)",catalog)
         self.assertIn("search_identifier = visible(rectangle) if rectangle is not None else folder_name",catalog)
         self.assertIn('"target_kind": "rectangle" if rectangle is not None else "ellipse"',catalog)
@@ -360,7 +360,7 @@ class TestStaticFrontend(unittest.TestCase):
         self.assertIn("new THREE.EdgesGeometry(cube)", viewer)
 
     def test_drawingml_text_position_color_font_and_cuboid_edge_color_are_wired(self):
-        parser=(STATIC_DIR/"pptx_spatial.py").read_text(encoding="utf-8")
+        parser=(STATIC_DIR/"__main__.py").read_text(encoding="utf-8")
         viewer=(STATIC_DIR/"cad_viewer.js").read_text(encoding="utf-8")
         ui=(STATIC_DIR/"cad_ui.mjs").read_text(encoding="utf-8")
         for expected in (

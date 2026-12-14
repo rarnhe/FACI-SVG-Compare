@@ -78,57 +78,44 @@ class TestStartupWithPptx(TestCase):
             self.assertEqual(len(state["images"]), 2)
             self.assertFalse(deck.with_suffix(".xlsx").exists())
 
-    def test_slow_scan_allows_browser_and_coalesces_pptx_updates(self):
-        from threading import Event, get_ident
-        owner = get_ident()
-        release = Event()
-        calls = []
+    def test_startup_creates_empty_notes_before_browser(self):
+        with TemporaryDirectory() as tmp:
+            assets=Path(tmp)/"assets"
+            assets.mkdir()
+            deck=fixture(assets/"test.pptx")
+            output=self.run_entrypoint(assets)
+            self.assertTrue(deck.with_suffix(".xlsx").exists())
+            self.assertLess(output.index("synchronizing XLSX"),output.index("HTTP ready"))
 
-        async def exercise():
-            loop = asyncio.get_running_loop()
-            scanning = asyncio.Event()
-            state = {"workbook": Path("test.pptx"), "sheets": [], "signature": 1}
-
-            def slow_scan(deck, directory, sheets, *, signature):
-                calls.append((deck, signature, get_ident()))
-                loop.call_soon_threadsafe(scanning.set)
-                if not release.wait(5):
-                    raise TimeoutError("Viewer blocked by note discovery")
-
-            with (patch.object(app, "refresh_notes", side_effect=slow_scan),
-                  patch.object(app, "open_viewer") as browser,
-                  patch.object(app, "print_spatial_report")):
-                scan = asyncio.create_task(app.sync_pptx_notes(state, Path(".")))
-                try:
-                    await asyncio.wait_for(scanning.wait(), 3)
-                    await asyncio.wait_for(app.launch_viewer("http://localhost/", state["workbook"], []), 3)
-                    browser.assert_called_once()
-                    self.assertFalse(scan.done())
-                    for version in (2, 3):
-                        state["signature"] = version
-                        await app.sync_pptx_notes(state, Path("."))
-                finally:
-                    release.set()
-                    await scan
-            self.assertEqual([entry[1] for entry in calls], [1, 3])
-            self.assertTrue(all(deck == state["workbook"] and tid != owner for deck, _, tid in calls))
-
-        asyncio.run(exercise())
-
-    def test_only_pptx_changes_schedule_sync(self):
-        from unittest.mock import Mock
+    def test_independent_updates_and_recovery(self):
+        from openpyxl import Workbook
         with TemporaryDirectory() as tmp:
             deck = fixture(Path(tmp)/"test.pptx")
             state = app.build_workbook_snapshot(deck, app.parse_pptx(deck),
                                                 deck.parent, app.workbook_signature(deck))
-            state["schedule_sync"] = Mock()
-            deck.with_suffix(".xlsx").write_bytes(b"edited notes")
-            self.assertIsNone(app.reload_workbook_if_changed(state, deck.parent))
-            state["schedule_sync"].assert_not_called()
+            app.refresh_notes(state,deck.parent,rescan=True)
+            path=deck.with_suffix(".xlsx")
+            wb=Workbook()
+            wb.active.append(["A","20260704120000","更新"])
+            wb.save(path)
+            with patch.object(app,"parse_pptx") as parse:
+                self.assertIsNone(app.reload_workbook_if_changed(state, deck.parent))
+                app.refresh_notes(state,deck.parent)
+                parse.assert_not_called()
+            self.assertEqual(state["notes"][("A","20260704120000")],"更新")
+            path.write_bytes(b"partial")
+            app.refresh_notes(state,deck.parent)
+            self.assertTrue(state["notes_warning"])
+            self.assertEqual(path.read_bytes(),b"partial")
+            self.assertEqual(state["notes"][("A","20260704120000")],"更新")
+            wb.save(path)
+            app.refresh_notes(state,deck.parent)
+            self.assertIsNone(state["notes_warning"])
+            before=path.read_bytes()
             fixture(deck, first=shapes.shape("新矩形"))
             self.assertIsNone(app.reload_workbook_if_changed(state, deck.parent))
-            state["schedule_sync"].assert_called_once()
-            self.assertEqual(state["sheets"][0]["objects"][1]["name"], "新矩形")
+            self.assertEqual(state["sheets"][0]["objects"][1]["name"],"新矩形")
+            self.assertEqual(path.read_bytes(),before)
 
     def test_failed_browser_launch_prints_manual_url(self):
         import os

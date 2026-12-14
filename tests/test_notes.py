@@ -9,7 +9,7 @@ from openpyxl import Workbook, load_workbook
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
-notes = import_module(f"{ROOT.name}.notes")
+notes = import_module(f"{ROOT.name}.__main__")
 sample_objects = import_module(f"{ROOT.name}.tests.test_cad_svg_catalog").sample_objects
 
 
@@ -21,6 +21,7 @@ class NotesTests(TestCase):
         self.deck = self.root/"车间.v2.pptx"
         self.deck.write_bytes(b"unchanged")
         self.path = self.deck.with_suffix(".xlsx")
+        self.state = {"workbook":self.deck,"signature":notes.workbook_signature(self.deck),"sheets":[]}
         self.key = ("BODYv2", "20260704101627")
 
     def test_discovery_and_new_pairs_on_click(self):
@@ -29,16 +30,19 @@ class NotesTests(TestCase):
         folder.mkdir()
         prefix = "20260704_SCN_B1_20260704101627_+X_"
         (folder/(prefix+"PSD.svg")).touch()
-        notes.refresh_notes(self.deck, self.root, sheets)
-        self.assertFalse(self.path.exists())
+        self.state["sheets"] = sheets
+        notes.refresh_notes(self.state, self.root, rescan=True)
+        self.assertTrue(self.path.exists())
         (folder/(prefix+"1-3-Octave.svg")).touch()
-        notes.refresh_notes(self.deck, self.root, sheets)
+        self.state["sheets"] = sheets
+        notes.refresh_notes(self.state, self.root, rescan=True)
         wb = load_workbook(self.path)
         self.assertEqual(list(wb.active.values), [(*self.key,None)])
         wb.active["C1"] = "振动-复测\n运行中"
         wb.save(self.path)
         catalog = {"folder":"BODYv2","pairs":{self.key[1]:{"X":1},"20260704120000":{"Y":1}}}
-        self.assertEqual(notes.refresh_notes(self.deck,self.root,sheets,catalog),
+        notes.annotate_catalog(self.state,self.root,catalog)
+        self.assertEqual(catalog["time_descriptions"],
                          {self.key[1]:"振动-复测\n运行中"})
         self.assertEqual(load_workbook(self.path).active.max_row,2)
         self.assertEqual(self.deck.read_bytes(), b"unchanged")
@@ -83,5 +87,5 @@ class NotesTests(TestCase):
         signature = notes.workbook_signature(self.deck)
         self.deck.write_bytes(b"new version")
         catalog = {"folder":self.key[0], "pairs":{self.key[1]:{"X":1}}}
-        notes.refresh_notes(self.deck, self.root, [], catalog, signature=signature)
+        notes.refresh_notes(self.state, self.root, catalog=catalog)
         self.assertFalse(self.path.exists())

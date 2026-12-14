@@ -224,3 +224,4 @@ __marimo__/
 
 assets/*.pptx
 assets/*.xlsx
+.build-deps/

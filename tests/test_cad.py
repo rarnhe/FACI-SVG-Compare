@@ -7,8 +7,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
-cad = import_module(f"{ROOT.name}.cad_service")
-spatial = import_module(f"{ROOT.name}.pptx_spatial")
+cad = import_module(f"{ROOT.name}.__main__")
+spatial = import_module(f"{ROOT.name}.__main__")
 fixture = import_module(f"{ROOT.name}.tests.pptx_fixture").fixture
 
 

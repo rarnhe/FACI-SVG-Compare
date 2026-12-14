@@ -28,14 +28,14 @@ python -m FACI-SVG-Compare
 
 或进入仓库根目录执行 `python __main__.py`。启动时逐步输出 PPTX 解析、几何校验、背景加载和 HTTP 监听耗时。看到 `HTTP ready` 后可直接访问终端打印的网址。浏览器启动和坐标报告均在后台执行。
 
-图纸同步以 PPTX 的文件变化为准。首次启动和 PPTX 更新校验通过后，后台扫描测点并更新同名 XLSX 备注，页面无需等待扫描结束。编辑 XLSX 不会触发图纸重载，重新右键测点即可读取备注。
+启动时先同步同名 XLSX，再打开页面。页面打开期间每 1.5 秒分别检查 PPTX 和 XLSX 的文件变化。保存 PPTX 后刷新图纸、校验新测点并补充备注行。保存 XLSX 后更新已展开的备注面板，保留相机、曲线和图例。若 Excel 尚未写完或文件格式异常，会保留上次可用备注并提示重试。
 
 ### 数据目录与输入约束
 
 ```text
 assets/
 ├── luoD.pptx              # 两页 CAD 图纸
-├── luoD.xlsx              # 首次发现有效图对时生成的备注表
+├── luoD.xlsx              # 首次启动自动创建的备注表
 ├── BODYv2/                # 与文本框文字同名的测试数据目录
 ├── PSD_base.svg           # 右侧 PSD 参考底图
 └── 1-3-Octave_base.svg    # 右侧倍频程参考底图
@@ -59,7 +59,7 @@ assets/
 | --- | --- | --- |
 | BODYv2 | 20260704101627 | 满载复测 |
 
-不同页面、测点和方向共用相同文本框名与时间的备注。仅编辑 C 列，保存后重新右键测点即可读取。没有新记录时不重写表格。已存在的历史行会保留。若表格被锁定、键重复或格式不符，请查看终端的 XLSX 警告，修正后再右键检索。
+不同页面、测点和方向共用相同文本框名与时间的备注。仅编辑 C 列，保存后等待下一次自动刷新即可。没有新记录时不重写表格。已存在的历史行会保留。若表格被锁定、键重复或格式不符，请查看终端的 XLSX 警告，修正后再右键检索。
 
 ## 使用方法与 CAD 联动
 
@@ -71,12 +71,12 @@ assets/
 - **文本框仅作为视觉与层级提示，不参与点击命中。** 矩形等普通形状使用左键短按选中；椭圆只允许右键短按选中；右键拖动依旧平移，不弹出菜单。
 - 鼠标**悬停文本框、矩形或测点**，左下角按实际几何包含关系显示 `**BODYv2**·20260704_SCN_B1·测点名称`（第一项文本框加粗）。不再显示演示文稿与 幻灯片 名；移到空白隐藏。文本框仅参与悬停，不参与鼠标点击选中。
 - 右键选中椭圆时，后台只扫描其**父级文本框文字同名的 assets 子目录**。若重建的圆完全处于某一矩形内部、部分相交或切触，则必须在**同一 SVG 文件名**中同时匹配该矩形的可见文字和 `_14位数字_` 时间戳；若椭圆处于矩形外部（但位于文本框内），则要求在同一文件名中同时匹配**父级文本框文字**与时间戳（legend 仍显示测点文字）。匹配后的时间去重、升序排列为一级菜单，不符合当前测点的文件不贡献日期。找不到匹配日期时显示「无可用测试结果」。点击日期后，二级 **X / Y / Z 纵向排列**，向右展开（空间不足时向左）。
-- 点击方向后，按**当前矩形可见文字（完全包含、部分相交或切触）／父级文本框可见文字（完全分离） + 日期 + +X/+Y/+Z** 严格匹配成对 SVG。浮动 legend 的**默认可见名称**为 `文本框名称_幻灯片名称_矩形名称或测点名称_+方向_YYYY/MM/DD_HH:mm:ss`，例如 `BODYv2_fab_20260704_SCN_B1_+Y_2026/11/28_16:14:22`；一级日期菜单显示 `2026/11/28 16:14:22`，内部搜索、图层去重键及 CSV 匹配继续使用原始14位时间戳。浏览器**只读请求一次原始 SVG 并缓存其内容**；每次新增 PSD 与 1-3-Octave 按七色调色板顺序轮播，默认实线、线宽 2；三项菜单末尾分别提供初始颜色、初始线型、初始线宽，独立恢复原始 SVG 对应属性。初始颜色恢复时 legend 显示纯白色（仍可右键操作）。通过 DOMParser 在内存中修改显式 stroke/fill，再生成临时 Blob URL 供 <img> 使用；保留无填充、透明和渐变定义，不再修改/保存 `assets/` 中的 SVG，也**不再向 Python 服务发起写入请求**。legend 每项为 **14px 粗体同色文字，无图标**；重复项目不再加载。legend 右键显示「关闭 / 下载数据 / 重命名 / 线色 › / 线型 › / 线宽 ›」。重命名在原图例位置使用相同字体和颜色编辑，Enter 或失焦确认、Escape 取消，不改变资源选择键、SVG 或 CSV。颜色菜单为红色、橙色、黄色、绿色、蓝色、紫色、灰色；线型菜单仅包含实线、虚线、点划线、双点划线（默认实线，初始线型恢复原文件）；线宽默认 2，二级菜单显示 2/2.5/3/3.5/4 SVG 用户单位及初始线宽。倍频程图层单独对线条和填充型测点进行改色，包括圆、椭圆、闭合路径、polygon、use 等，保持无填充、无描边以及文字、背景和裁剪定义。每组独立保存三项样式，两张 SVG 同步更新；关闭后重新加载使用默认线宽 2，关闭仅关闭该项并释放资源。
+- 点击方向后，按**当前矩形可见文字（完全包含、部分相交或切触）／父级文本框可见文字（完全分离） + 日期 + +X/+Y/+Z** 严格匹配成对 SVG。浮动 legend 的**默认可见名称**为 `文本框名称_幻灯片名称_矩形名称或测点名称_+方向_YYYY/MM/DD_HH:mm:ss`，例如 `BODYv2_fab_20260704_SCN_B1_+Y_2026/11/28_16:14:22`；一级日期菜单显示 `2026/11/28 16:14:22`，内部搜索、图层去重键及 CSV 匹配继续使用原始14位时间戳。浏览器**只读请求一次原始 SVG 并缓存其内容**；每次新增 PSD 与 1-3-Octave 按七色调色板顺序轮播，默认实线、线宽 2；三项菜单末尾分别提供初始颜色、初始线型、初始线宽，独立恢复原始 SVG 对应属性。选择「初始颜色」时，如果 PSD 和 1/3 倍频程原始曲线颜色一致，图例文字使用该颜色。两者不同或无法唯一确定时显示白色。通过 DOMParser 在内存中修改显式 stroke/fill，再生成临时 Blob URL 供 <img> 使用；保留无填充、透明和渐变定义，不再修改/保存 `assets/` 中的 SVG，也**不再向 Python 服务发起写入请求**。legend 每项为 **14px 粗体同色文字，无图标**；重复项目不再加载。legend 右键显示「关闭 / 下载数据 / 重命名 / 线色 › / 线型 › / 线宽 ›」。重命名在原图例位置使用相同字体和颜色编辑，Enter 或失焦确认、Escape 取消，不改变资源选择键、SVG 或 CSV。颜色菜单为红色、橙色、黄色、绿色、蓝色、紫色、灰色；线型菜单仅包含实线、虚线、点划线、双点划线（默认实线，初始线型恢复原文件）；线宽默认 2，二级菜单显示 2/2.5/3/3.5/4 SVG 用户单位及初始线宽。倍频程图层单独对线条和填充型测点进行改色，包括圆、椭圆、闭合路径、polygon、use 等，保持无填充、无描边以及文字、背景和裁剪定义。每组独立保存三项样式，两张 SVG 同步更新；关闭后重新加载使用默认线宽 2，关闭仅关闭该项并释放资源。
 - **↺：只恢复平面俯视方向**，保留当前缩放倍数与平移中心，不再自动重新展示全景。
 
 ### PowerPoint 形状类型
 
-`pptx_spatial.py` 优先根据 DrawingML 的 `prstGeom` / `txBox` 确定图形类型，必要时按 PowerPoint 对象名称回退：
+`__main__.py` 优先根据 DrawingML 的 `prstGeom` / `txBox` 确定图形类型，必要时按 PowerPoint 对象名称回退：
 
 - **文本框（恢复文字显示）**：读取 PPTX DrawingML 的富文本段落（`a:p` / `a:r`），恢复每段文字的**字体、字号（百分之一磅）、颜色（含主题配色）、粗斜体**，及 `a:bodyPr` 的内边距、垂直锚点与 `a:pPr` 的水平对齐。用透明 `CanvasTexture` 把文字绘制在对应文本框平面上，随其**位置、尺寸及旋转角度**同步变化；画布沿用 PPTX 每层统一的 X/Y 坐标比例尺。文本框填充与边框颜色继续使用 PPTX 原始 `spPr` / `ln`，明确无边框时不额外绘制。文本框仍不参与点击选中，其文字也继续用于左下角悬停提示及 SVG 目录定位。
 - **椭圆**：以保存的外框中心为椭圆中心，X/Y 半轴分别为原始宽度/高度的一半，保留旋转角度。填充、轮廓与拾取共用真实尺寸；使用解析几何判断旋转椭圆与矩形的关系：**完整包含 → Z=矩形顶面高度；与唯一矩形部分相交/外部相切 → Z=0.5×矩形高度；全部在外部 → Z=0**。如果一个椭圆碰到两个或以上矩形，启动时直接报错终止。
@@ -108,19 +108,91 @@ Legend 二级菜单按右侧展示栏实际边界自动向左/右展开，并允
 
 CSV 附加保险：精确时间匹配的 CSV 全部保留；提前不足60秒的候选必须与精确匹配的 PSD CSV 去除独立14位时间数字后的文件名一致，仅允许独立 PSD 标记替换为 Time（大小写不敏感，其他文本不变）。无精确 PSD 参照则不下载提前文件；多个合格候选仅取时间最接近者，同时间差按文件名排序。先下载全部精确匹配，再下载至多一份提前 Time CSV。
 
+## Windows 打包与双击运行
+
+### 1. 选择运行方式
+
+| 运行方式 | 需要分发的程序文件 | 数据目录 |
+| --- | --- | --- |
+| 开发版 | 仓库源码 | 仓库内的 `assets` |
+| 双文件版 | `dist\__main__.py` 和 `dist\index.html` | 两个文件旁的 `assets` 子目录 |
+| Windows 单文件版 | `dist\FACI-SVG-Compare.exe` | EXE 所在目录，直接放 PPTX、同名 XLSX、参考图和测点子目录 |
+
+HTML 已内嵌 Three.js、OrbitControls 和所有项目 JavaScript，运行时无需 CDN 或 Node.js。读取本地文件和实时同步仍需 Python 服务。请运行 Python 入口或 EXE，直接双击 HTML 无法调用这些接口。
+
+### 2. 在 Windows 上准备构建环境
+
+以下命令在 **CMD** 中执行。假设仓库位于 `D:\Projects\FACI-SVG-Compare`，请按实际路径修改。建议使用 64 位 Python 3.12 或 3.14 和 Node.js 24 以上。已能直接使用 node 和 npm 时可略过 PATH 这一行。
+
+```bat
+cd /d D:\Projects\FACI-SVG-Compare
+set "PATH=C:\Users\User\Projects\node-v26.15.0-win-x64;%PATH%"
+node --version
+npm --version
+python --version
+python -m venv .venv
+call .venv\Scripts\activate.bat
+python -m pip install -r requirements-build.txt
+```
+
+`requirements-build.txt` 引入 `requirements.txt` 中的 Tornado 和 openpyxl，并额外安装 PyInstaller。只运行 Python 版本时安装 `requirements.txt` 即可。每次打开新的 CMD 窗口后重新激活虚拟环境。
+
+### 3. 将 JavaScript 打包进单个 HTML
+
+在仓库根目录执行以下命令。构建只需要 three 和 esbuild 两个 npm 包。首次安装依赖需要联网。
+
+```bat
+npm install --prefix .build-deps --no-save --no-package-lock --ignore-scripts three@0.160.0 esbuild@0.25.12
+node scripts/build-standalone.mjs .build-deps/node_modules
+```
+
+脚本将源码中的模块和第三方依赖合并到 `dist\index.html`，同时复制 `__main__.py` 到 `dist`。不会修改根目录的 HTML，也不会把工程图纸或测试数据嵌入文件。修改 JavaScript、HTML 或 Python 后，请重新运行第二条命令。
+
+只使用双文件版时，先把数据放在 `dist\assets\`，然后运行：
+
+```bat
+python dist\__main__.py
+```
+
+### 4. 将 Python 和 HTML 打包成单个 EXE
+
+在 Windows 上完成上一步后运行：
+
+```bat
+call scripts\build-exe.bat
+```
+
+也可以直接使用同等的 PyInstaller 命令：
+
+```bat
+python -m PyInstaller --noconfirm --clean --onefile --console --name FACI-SVG-Compare --add-data "dist\index.html:." __main__.py
+```
+
+生成的 `dist\FACI-SVG-Compare.exe` 已包含 Python 运行时、运行依赖和打包后的 HTML。目标电脑只需支持 WebGL 的浏览器。保留控制台用于查看启动耗时和错误，按 Ctrl+C 停止服务。
+
+### 5. 部署与验证
+
+例如将单个 EXE 复制到可写目录 `D:\FACI`，按下面的方式放置数据。
+
+| 路径 | 用途 |
+| --- | --- |
+| `D:\FACI\FACI-SVG-Compare.exe` | 双击启动 |
+| `D:\FACI\luoD.pptx` | 唯一的两页图纸 |
+| `D:\FACI\luoD.xlsx` | 首次运行时自动创建，已有备注表会保留 |
+| `D:\FACI\PSD_base.svg`、`D:\FACI\1-3-Octave_base.svg` | 可选参考底图 |
+| `D:\FACI\BODYv2\` | 与文本框同名的目录，内放 SVG 和 CSV |
+
+即使快捷方式的起始位置不同，EXE 也会从自身所在目录读取数据。请勿将旧版同名 Excel 图纸当作备注表。双击后默认打开本地网页。如果 8080 端口已被其他程序占用，可在 CMD 中执行 `set PORT=8081` 后运行 EXE。切换工程目录前，请先关闭原有服务或改用另一个端口。
+
+构建完成后，可从仓库根目录执行以下命令验证双文件版和 EXE。测试会复制程序到独立临时目录，创建两页 PPTX，检查自动生成 XLSX、读取备注与 HTTP 接口，不读取实际工程数据。
+
+```bat
+python tests\check_distribution.py dist\FACI-SVG-Compare.exe
+```
+
 ## 开发与双轨验证
 
-主要模块：
-
-| 文件 | 职责 |
-| --- | --- |
-| `__main__.py` | 本地 HTTP / Tornado 服务、演示文稿更新 |
-| `pptx_spatial.py` | PPTX DrawingML 图元、图片及空间坐标解析 |
-| `cad_service.py`、`cad_validation.py` | CAD 数据组织与几何校验 |
-| `cad_svg_catalog.py` | 测点、时间、方向与 SVG / CSV 匹配 |
-| `cad_viewer.js` | Three.js 交互、图表叠加 |
-| `cad_geometry.mjs`、`cad_ui.mjs` | 几何、交互和 SVG 样式辅助逻辑 |
-| `notes.py` | 测试记录发现、同名 XLSX 增量同步与备注回读 |
+运行所需 Python 代码全部位于 `__main__.py`。前端源码位于 `index.html`、`cad_viewer.js`、`cad_geometry.mjs` 和 `cad_ui.mjs`。测试文件独立放在 `tests/`，无需分发。
 
 运行 Python 测试并生成报告：
 

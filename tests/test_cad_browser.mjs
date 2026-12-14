@@ -655,7 +655,14 @@ test('Chromium preserves PPTX anchor aspect, rotated corners, text and square pr
     assert.equal(fit,true);
     await menu.getByRole('menuitemradio',{name:'初始颜色',exact:true}).click();
     await menu.waitFor({state:'hidden'});
-    assert.equal(await legend.evaluate(el=>getComputedStyle(el).color),'rgb(255, 255, 255)');
+    assert.equal(await legend.evaluate(el=>getComputedStyle(el).color),'rgb(18, 52, 86)');
+    const originals=await page.evaluate(async()=>{
+      const {originalLegendColor}=await import('/viewer/cad_ui.mjs');
+      const source='<svg xmlns="http://www.w3.org/2000/svg"><style>.trace{stroke:#123456}</style><path class="trace" d="M0 0L2 3L4 5"/></svg>';
+      return [source.replace('#123456','rgb(18, 52, 86)'),source.replace('#123456','red'),'<svg/>']
+        .map(other=>originalLegendColor(source,other));
+    });
+    assert.deepEqual(originals,['#123456','#FFFFFF','#FFFFFF']);
     assert.ok((await markup()).includes('#123456'));
     await legend.click({button:'right'});
     await menu.getByRole('menuitem',{name:'线型 ›'}).click();
@@ -790,6 +797,9 @@ test('Chromium preserves PPTX anchor aspect, rotated corners, text and square pr
       'removing a legend item restores the mouse-operation hint');
     assert.equal(await page.locator('#psd-overlays img').count(),1);
     assert.equal(await page.locator('#octave-overlays img').count(),1);
+    await page.request.post(fixture.base+'/test-workbook-edit?action=notes');
+    await stage.locator('.cad-axis-description').filter({hasText:'外部更新的说明'}).waitFor({timeout:10000});
+    assert.equal(await page.locator('#psd-overlays img').count(),1);
     await page.keyboard.press('Escape');
     assert.equal(await stage.locator('.cad-axis-description').isVisible(),false);
     // Read-only SVG browsing must not reload the browser or erase

@@ -605,6 +605,38 @@ export function scaleOctavePoints(xml,points,factor) {
     marker.setAttribute('markerHeight',String(h*factor));
   }
 }
+// Resolve data paint from the untouched sources, independent of overlay styles.
+function originalCurveColor(markup,octave) {
+  const xml=new DOMParser().parseFromString(markup,'image/svg+xml');
+  if(xml.documentElement?.localName!=='svg') return null;
+  let nodes=svgCurveNodes(xml);
+  if(octave && !nodes.length) nodes=octaveLineNodes(xml);
+  const points=octave && !nodes.length;
+  if(points) nodes=octavePointNodes(xml);
+  const stroke=paintRules(xml),fill=paintRules(xml,'fill');
+  const context=document.createElement('canvas').getContext('2d');
+  let color=null;
+  for(const node of nodes) {
+    let value=points?resolvedPaint(node,fill,'fill'):null;
+    if(!recolorablePaint(value)) value=resolvedPaint(node,stroke);
+    if(!recolorablePaint(value)||/currentcolor|var\(/i.test(value)||!context) return null;
+    // Canvas normalizes named colors, #rgb and rgb() to a common representation.
+    context.fillStyle='#000000';
+    context.fillStyle=value;
+    const normalized=context.fillStyle;
+    context.fillStyle='#ffffff';
+    context.fillStyle=value;
+    if(normalized!==context.fillStyle || (color && color!==normalized)) return null;
+    color=normalized;
+  }
+  return color;
+}
+
+export function originalLegendColor(psd,octave) {
+  const color=originalCurveColor(psd,false);
+  return color && color===originalCurveColor(octave,true)?color:'#FFFFFF';
+}
+
 export function restyleSvgMarkup(source,requested,kind='psd') {
   const style=mergeSvgStyle(requested);
   const xml=new DOMParser().parseFromString(source,'image/svg+xml');

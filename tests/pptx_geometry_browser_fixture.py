@@ -15,8 +15,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
 sys.path.insert(0,str(ROOT))
 app=import_module(f"{ROOT.name}.__main__")
-spatial=import_module(f"{ROOT.name}.pptx_spatial")
-service=import_module(f"{ROOT.name}.cad_service")
+spatial=import_module(f"{ROOT.name}.__main__")
+service=import_module(f"{ROOT.name}.__main__")
 from tests.pptx_fixture import fixture, picture, transform
 from openpyxl import load_workbook
 
@@ -79,7 +79,7 @@ def main():
         app.STATIC_DIR=base
         state=app.build_workbook_snapshot(book,sheets,assets,spatial.workbook_signature(book))
         state["generation"]=0
-        app.refresh_notes(book,assets,sheets)
+        app.refresh_notes(state,assets,rescan=True)
         notes=book.with_suffix(".xlsx")
         wb=load_workbook(notes)
         assert wb.active.max_row==3

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { rectangleHeight, rectangleSpecs, ellipseElevation, worldRectFromEmu, ellipseRadii } from './cad_geometry.mjs';
 import {
-  INITIAL_REFERENCE_SPLIT, selectOnButton, selectionParts, shapeAncestors, shapeLabel,
+  originalLegendColor, INITIAL_REFERENCE_SPLIT, selectOnButton, selectionParts, shapeAncestors, shapeLabel,
   pictureLayerScales, fitSvgPane, clampMainDivider, clampReferenceSplit,
   requiredSvgRatio, canAddOverlay, fitLegendSubmenu, nextLegendColor, nextPageZoom,
   restyleSvgMarkup, mergeSvgStyle, SVG_COLOR_CHOICES, SVG_LINE_WIDTHS, SVG_LINE_TYPES, svgLegendName, svgSelectionKey, formatSvgTimestamp,
@@ -498,6 +498,7 @@ function closeContextMenus() {
     layer.menu.submenu.hidden=true;
     layer.menu.description.hidden=true;
     layer.menu.axisAnchor=null;
+    layer.menu.catalog=null;
   }
 }
 
@@ -641,6 +642,7 @@ async function openContextMenu(layer,clientX,clientY,selectedObject) {
     }
     const catalog=await response.json();
     if(layer.menu.requestId!==id) return;
+    layer.menu.catalog=catalog;
     menu.replaceChildren();
     if(!catalog.dates?.length) {
       const empty=document.createElement('div');
@@ -933,7 +935,7 @@ async function makeColoredPair(sourcePair,style) {
   const [psdMarkup,octaveMarkup]=await Promise.all([
     originalSvg(sourcePair.psd),originalSvg(sourcePair.octave),
   ]);
-  const result={};
+  const result={legendColor:style.color??originalLegendColor(psdMarkup,octaveMarkup)};
   try {
     for(const [key,markup] of [['psd',psdMarkup],['octave',octaveMarkup]]) {
       const colorized=restyleSvgMarkup(markup,style,key);
@@ -966,7 +968,7 @@ async function switchReferencePair(pair,key,label,csvFiles=[],requestedStyle=nul
       releaseColoredPair(previews);
       return false;
     }
-    const entry={sourcePair:{psd:pair.psd,octave:pair.octave},color:style.color??'#FFFFFF',style,saving:false,csvFiles,downloading:false};
+    const entry={sourcePair:{psd:pair.psd,octave:pair.octave},color:previews.legendColor,style,saving:false,csvFiles,downloading:false};
     for(const key of ['psd','octave']) {
       const preview=previews[key],element=document.createElement('img');
       element.alt='';
@@ -1054,7 +1056,7 @@ async function changeLegendStyle(key,patch) {
       entry[key].blobUrl=next[key].blobUrl;
     }
     entry.style=style;
-    entry.color=style.color??'#FFFFFF';
+    entry.color=next.legendColor;
     entry.legend.style.color=entry.color;
     fitSvgHeightToPane();
     legendMenu.hidden=true;
@@ -1453,13 +1455,36 @@ async function applyWorkbookUpdate(data) {
   workbookGeneration=data.generation??workbookGeneration;
   workbookName=data.workbook||workbookName;
   document.title=workbookName.replace(/\.pptx$/i,'')||'Fab / Subfab CAD';
-  showWorkbookWarning(data.reload_warning);
+  showWorkbookWarning(data.reload_warning||data.notes_warning);
   for(const key of ['psd','octave']) {
     const info=data.reference_svgs?.[key];
     if(info?.available && referenceImages.get(key)?.url!==info.url)
       referenceImage(key,info);
   }
 }
+async function refreshVisibleNotes(revision) {
+  for(const layer of layers) {
+    const {catalog,selectedObject}=layer.menu;
+    if(!catalog || catalog.notes_revision===revision || layer.menu.element.hidden) continue;
+    const index=layer.objects.indexOf(selectedObject);
+    if(index<0) continue;
+    const response=await fetch('./cad-svg-catalog/'+layer.layerIndex+'/'+index,
+      {headers:{'X-CAD-Generation':String(workbookGeneration)},cache:'no-store'});
+    if(!response.ok) continue;
+    const updated=await response.json();
+    if(catalog!==layer.menu.catalog) continue;
+    catalog.notes_revision=updated.notes_revision;
+    catalog.time_descriptions=updated.time_descriptions;
+    const anchor=layer.menu.axisAnchor;
+    if(anchor && !layer.menu.submenu.hidden) {
+      const note=catalog.time_descriptions?.[anchor.dataset.timestamp]||'';
+      layer.menu.description.textContent=note;
+      layer.menu.description.hidden=!note;
+      positionAxisPanels(layer);
+    }
+  }
+}
+
 function watchWorkbook(initialRevision) {
   let appliedRevision=initialRevision;
   let stopped=false,timer=null;
@@ -1472,7 +1497,9 @@ function watchWorkbook(initialRevision) {
       if(!response.ok) throw new Error('Workbook status HTTP '+response.status);
       const status=await response.json();
       if(stopped) return;
-      showWorkbookWarning(status.reload_warning);
+      showWorkbookWarning(status.reload_warning||status.notes_warning);
+      if(!status.notes_warning && status.content_revision===appliedRevision)
+        await refreshVisibleNotes(status.notes_revision);
       if(!status.reload_warning && status.content_revision!==appliedRevision) {
         const manifestResponse=await fetch('./cad-layout.json',{cache:'no-store'});
         if(!manifestResponse.ok) throw new Error('CAD layout HTTP '+manifestResponse.status);
@@ -1482,7 +1509,7 @@ function watchWorkbook(initialRevision) {
           await applyWorkbookUpdate(data);
           appliedRevision=data.content_revision??status.content_revision;
         } else {
-          showWorkbookWarning(data.reload_warning);
+          showWorkbookWarning(data.reload_warning||data.notes_warning);
         }
       }
     } catch(error) {
@@ -1499,7 +1526,7 @@ async function initialize() {
     if(!response.ok) throw new Error('CAD layout HTTP '+response.status);
     const data=await response.json();
     workbookGeneration=data.generation??0;
-    showWorkbookWarning(data.reload_warning);
+    showWorkbookWarning(data.reload_warning||data.notes_warning);
     workbookName=data.workbook || '';
     document.title=workbookName.replace(/\.pptx$/i,'') || 'Fab / Subfab CAD';
 
