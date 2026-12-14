@@ -162,6 +162,18 @@ python dist\__main__.py
 call scripts\build-exe.bat
 ```
 
+请在已经打开的 CMD 窗口里运行。PowerShell 用户可以执行 `cmd.exe /d /c "call scripts\build-exe.bat"`。脚本使用 ANSI 兼容的纯 ASCII 字符、无 BOM、CRLF 换行。启动时立即显示 `[FACI] Starting Windows EXE build...`，之后依次检查项目文件、显示 Python 和依赖版本、运行 PyInstaller、检查 EXE 大小并打印完整路径。脚本优先使用已激活的虚拟环境，其次使用仓库的 `.venv`，最后尝试 PATH 中的 `python.exe`。
+
+如需排查，请在 CMD 中分别执行以下三行。第一行会将输出保存到仓库根目录的日志中，执行期间控制台不会显示进度。
+
+```bat
+call scripts\build-exe.bat > build-exe.log 2>&1
+echo ExitCode=%ERRORLEVEL%
+type build-exe.log
+```
+
+退出码为 0 表示成功。若缺少 HTML，请重新执行第 3 步。若缺少 Python 包，请使用脚本打印出的解释器和安装命令。若 PyInstaller 报拒绝访问，请关闭正在运行的旧版 EXE 后重试。
+
 也可以直接使用同等的 PyInstaller 命令：
 
 ```bat
