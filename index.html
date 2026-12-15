@@ -108,6 +108,25 @@ body.dragging-divider.vertical{cursor:row-resize}
  #reset-view{top:6px;right:6px}
 }
 </style>
+<script>
+if (location.protocol === 'http:' && location.hostname === '127.0.0.1') {
+  // Start before Three.js loads, even if rendering or module loading fails.
+  let socket, retry;
+  function connect() {
+    socket = new WebSocket('ws://' + location.host + '/viewer/session');
+    socket.onclose = () => { retry = setTimeout(connect, 500); };
+  }
+  window.addEventListener('pagehide', () => {
+    clearTimeout(retry);
+    socket.onclose = null;
+    socket.close();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) connect();
+  });
+  connect();
+}
+</script>
 <script type="importmap">
 {"imports":{
 "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
