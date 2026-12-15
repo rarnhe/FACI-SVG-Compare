@@ -47,7 +47,10 @@ async def check_tab_lifetime(port, proc):
     await asyncio.sleep(3.5)
     assert proc.poll() is None, "refresh should cancel shutdown"
     refreshed.close()
-    assert await asyncio.to_thread(proc.wait, timeout=15) == 0
+
+
+def check_exit(port, proc):
+    assert proc.wait(timeout=15) == 0
     for listener in bind_sockets(port, address="127.0.0.1"):
         listener.close()
     print("PASS: last tab closed, EXE exited and port reused")
@@ -105,7 +108,12 @@ def check(binary=None):
             index = next(i for i, obj in enumerate(manifest["layers"][0]["objects"]) if obj["name"] == "Inside")
             assert json.loads(read(f"cad-svg-catalog/0/{index}"))["time_descriptions"]["20260704101627"] == "同步成功"
             if binary:
-                asyncio.run(check_tab_lifetime(port, proc))
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    script = Path(__file__).with_name("check_viewer_exit.mjs")
+                    subprocess.run(["node", script, str(port)], check=True, timeout=60)
+                else:
+                    asyncio.run(check_tab_lifetime(port, proc))
+                check_exit(port, proc)
             print("PASS", ascii(command))
         finally:
             if proc.poll() is None:

@@ -183,7 +183,7 @@ type build-exe.log
 ..\python-3.14.6-embed-amd64\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name FACI-SVG-Compare --add-data "dist\index.html:." __main__.py
 ```
 
-生成的 `dist\FACI-SVG-Compare.exe` 已包含 Python 运行时、运行依赖和打包后的 HTML。目标电脑只需支持 WebGL 的浏览器。双击 EXE 会在后台启动服务并打开浏览器，不会弹出黑色控制台窗口。图纸校验失败、端口冲突或浏览器无法打开时，程序会弹窗提示。关闭最后一个查看器标签页后，EXE 会等待 3 秒再退出并释放端口（默认 8080）。刷新页面时重新连接会取消退出。切换标签或最小化窗口不会主动断开连接。自动退出从第一个页面成功建立 WebSocket 连接后生效。直接运行 Python 脚本时仍使用 Ctrl+C 停止服务。
+生成的 `dist\FACI-SVG-Compare.exe` 已包含 Python 运行时、运行依赖和打包后的 HTML。目标电脑只需支持 WebGL 的浏览器。双击 EXE 会在后台启动服务并打开浏览器，不会弹出黑色控制台窗口。图纸校验失败、端口冲突或浏览器无法打开时，程序会弹窗提示。关闭最后一个查看器标签页后，EXE 会等待 1 秒再退出并释放端口（默认 8080）。刷新页面时重新连接会取消退出。切换标签或最小化窗口不会主动断开连接。如果启动后 60 秒内没有任何页面连上 WebSocket（例如打开后立即关闭），EXE 也会自动退出。直接运行 Python 脚本时仍使用 Ctrl+C 停止服务。
 
 ### 5. 部署与验证
 

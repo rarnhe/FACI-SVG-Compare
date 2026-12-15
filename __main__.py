@@ -1400,7 +1400,8 @@ class ViewerSessions:
     def __init__(self, loop):
         self.loop = loop
         self.tabs = set()
-        self.pending_stop = None
+        # A closed or failed browser launch may never reach WebSocket.open().
+        self.pending_stop = loop.call_later(60, loop.stop) if FROZEN else None
 
     def connect(self, tab):
         if self.pending_stop is not None:
@@ -1413,7 +1414,7 @@ class ViewerSessions:
             return
         self.tabs.remove(tab)
         if FROZEN and not self.tabs:
-            self.pending_stop = self.loop.call_later(3, self.loop.stop)
+            self.pending_stop = self.loop.call_later(1, self.loop.stop)
 
 
 class ViewerSessionHandler(WebSocketHandler):
