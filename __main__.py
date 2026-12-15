@@ -24,6 +24,7 @@ import webbrowser
 
 from tornado.web import Application, HTTPError, RequestHandler, StaticFileHandler
 from tornado.httpserver import HTTPServer
+from tornado.websocket import WebSocketHandler
 from tornado.ioloop import IOLoop
 from tornado.netutil import bind_sockets
 
@@ -1393,6 +1394,43 @@ class NoServiceWorkerHandler(RequestHandler):
 
 
 
+class ViewerSessions:
+    """Track only this server's tabs. A reload briefly has no connection."""
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.tabs = set()
+        # A closed or failed browser launch may never reach WebSocket.open().
+        self.pending_stop = loop.call_later(60, loop.stop) if FROZEN else None
+
+    def connect(self, tab):
+        if self.pending_stop is not None:
+            self.loop.remove_timeout(self.pending_stop)
+            self.pending_stop = None
+        self.tabs.add(tab)
+
+    def disconnect(self, tab):
+        if tab not in self.tabs:
+            return
+        self.tabs.remove(tab)
+        if FROZEN and not self.tabs:
+            self.pending_stop = self.loop.call_later(1, self.loop.stop)
+
+
+class ViewerSessionHandler(WebSocketHandler):
+    def initialize(self, sessions):
+        self.sessions = sessions
+
+    def open(self):
+        self.sessions.connect(self)
+
+    def on_message(self, message):
+        self.close(1003)
+
+    def on_close(self):
+        self.sessions.disconnect(self)
+
+
 class ApplicationIdentityHandler(RequestHandler):
     """Identify this local server before a later invocation reuses its URL."""
 
@@ -1480,8 +1518,11 @@ def main():
     # the manifest. No other data source is used as an arbitrary HTML title.
     # An explicit revision in the URL defeats old HTML caches on first launch.
     url = f"http://{HOST}:{PORT}/viewer/index.html?rev={BUILD_REVISION}"
+    loop = IOLoop.current()
+    sessions = ViewerSessions(loop)
     try:
         application = Application([
+                (r"/viewer/session", ViewerSessionHandler, {"sessions": sessions}),
                 (r"/__onethree_identity__", ApplicationIdentityHandler),
                 (r"/sw\.js", NoServiceWorkerHandler),
                 (r"/viewer/sw\.js", NoServiceWorkerHandler),
@@ -1492,7 +1533,7 @@ def main():
                  {"state": cad_state}),
                 (r"/viewer/(index\.html|cad_viewer\.js|cad_geometry\.mjs|cad_ui\.mjs)", NoCacheIndexHandler, {"path": str(STATIC_DIR)}),
                 (r"/viewer/assets/(.*)", PublicAssetHandler, {"path": str(data_dir())}),
-        ])
+        ], websocket_ping_interval=20, websocket_ping_timeout=20)
         server = HTTPServer(application)
         sockets = bind_sockets(PORT, address=HOST)
         server.add_sockets(sockets)
@@ -1521,7 +1562,6 @@ def main():
         )) from None
     stage("HTTP ready")
     print("Three.js + Tornado viewer:", url, flush=True)
-    loop = IOLoop.current()
     loop.spawn_callback(asyncio.to_thread, open_viewer, url)
     try:
         loop.start()

@@ -7,7 +7,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,3 +140,25 @@ class TestStartupWithPptx(TestCase):
             app.open_viewer(url)
         alert.assert_called_once()
         self.assertIn(url, alert.call_args.args[0])
+
+
+class TestViewerLifetime(TestCase):
+    def test_exe_cancels_startup_timeout_and_allows_refresh(self):
+        loop = Mock()
+        with patch.object(app, "FROZEN", True):
+            sessions = app.ViewerSessions(loop)
+            loop.call_later.assert_called_once_with(60, loop.stop)
+            sessions.connect("first")
+            loop.remove_timeout.assert_called_once_with(loop.call_later.return_value)
+            sessions.disconnect("first")
+            loop.call_later.assert_called_with(1, loop.stop)
+            sessions.connect("refreshed")
+            self.assertEqual(loop.remove_timeout.call_count, 2)
+
+    def test_python_stays_running(self):
+        loop = Mock()
+        with patch.object(app, "FROZEN", False):
+            sessions = app.ViewerSessions(loop)
+            sessions.connect("tab")
+            sessions.disconnect("tab")
+            loop.call_later.assert_not_called()

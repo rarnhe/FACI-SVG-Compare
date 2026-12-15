@@ -1,4 +1,5 @@
 """Exercise the two-file distribution and optional frozen program in isolation."""
+import asyncio
 import base64
 import json
 import os
@@ -12,6 +13,8 @@ import time
 from urllib.request import urlopen
 
 from openpyxl import load_workbook
+from tornado.netutil import bind_sockets
+from tornado.websocket import websocket_connect
 from pptx_geometry_browser_fixture import PNG, shapes
 from pptx_fixture import fixture
 
@@ -29,6 +32,28 @@ def check_windows_gui(binary):
         subsystem = int.from_bytes(exe.read(2), "little")
         assert subsystem == 2, f"Expected Windows GUI, found PE subsystem {subsystem}"
     print("PASS: Windows GUI subsystem (no console)")
+
+
+async def check_tab_lifetime(port, proc):
+    url = f"ws://127.0.0.1:{port}/viewer/session"
+    first = await websocket_connect(url)
+    second = await websocket_connect(url)
+    first.close()
+    await asyncio.sleep(3.5)
+    assert proc.poll() is None, "another tab is open"
+    second.close()
+    await asyncio.sleep(.5)
+    refreshed = await websocket_connect(url)
+    await asyncio.sleep(3.5)
+    assert proc.poll() is None, "refresh should cancel shutdown"
+    refreshed.close()
+
+
+def check_exit(port, proc):
+    assert proc.wait(timeout=15) == 0
+    for listener in bind_sockets(port, address="127.0.0.1"):
+        listener.close()
+    print("PASS: last tab closed, EXE exited and port reused")
 
 
 def check(binary=None):
@@ -82,6 +107,13 @@ def check(binary=None):
             assert status["notes_revision"] >= 2 and status["content_revision"] == 0
             index = next(i for i, obj in enumerate(manifest["layers"][0]["objects"]) if obj["name"] == "Inside")
             assert json.loads(read(f"cad-svg-catalog/0/{index}"))["time_descriptions"]["20260704101627"] == "同步成功"
+            if binary:
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    script = Path(__file__).with_name("check_viewer_exit.mjs")
+                    subprocess.run(["node", script, str(port)], check=True, timeout=60)
+                else:
+                    asyncio.run(check_tab_lifetime(port, proc))
+                check_exit(port, proc)
             print("PASS", ascii(command))
         finally:
             if proc.poll() is None:
